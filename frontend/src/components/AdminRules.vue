@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, reactive, ref, watch } from 'vue'
-import type { AdminVisit, RewardTier, Settings } from '../api'
+import type { AdminVisit, RewardTier, Settings, TicketRewardTier, CheckinTicketType } from '../api'
 import { fmtTime } from './adminFormat'
 
 type BaseSettings = Pick<Settings, 'deadline' | 'min_step_seconds' | 'condition_url'>
@@ -9,6 +9,7 @@ const props = defineProps<{ settings: Settings; visits: AdminVisit[]; busy: bool
 const emit = defineEmits<{
   saveBase: [value: BaseSettings]
   saveRewards: [tiers: RewardTier[]]
+  saveTicketRewards: [tiers: TicketRewardTier[]]
   saveNoPayout: [ids: string[]]
   review: [visit: AdminVisit]
 }>()
@@ -53,6 +54,41 @@ function tierRange(index: number): string {
   return `第 ${from} – ${tiers.value[index]!.through} 名`
 }
 
+// ── 打卡送抽卡券档位 ──
+const TICKET_OPTIONS: Array<{ value: CheckinTicketType; label: string }> = [
+  { value: 'single', label: '单抽券' },
+  { value: 'ten', label: '十连券' },
+  { value: 'hundred', label: '百连券' },
+]
+const ticketTiers = ref<TicketRewardTier[]>([])
+const ticketTiersDirty = computed(() =>
+  JSON.stringify(ticketTiers.value) !== JSON.stringify(props.settings.ticket_reward_tiers ?? []),
+)
+const ticketTierError = computed(() => {
+  const list = ticketTiers.value
+  if (list.some((t, i) => !Number.isInteger(t.through) || t.through < 1 || (i > 0 && t.through <= list[i - 1]!.through))) {
+    return '截止名次须为递增的正整数'
+  }
+  if (list.some((t) => !TICKET_OPTIONS.some((o) => o.value === t.ticket_type))) {
+    return '券类型须为单抽券 / 十连券 / 百连券'
+  }
+  if (list.some((t) => !Number.isInteger(t.count) || t.count < 1 || t.count > 1000)) {
+    return '送券数量须为 1 至 1000 的整数'
+  }
+  return ''
+})
+function resetTicketTiers(): void {
+  ticketTiers.value = (props.settings.ticket_reward_tiers ?? []).map((t) => ({ ...t }))
+}
+function addTicketTier(): void {
+  const last = ticketTiers.value[ticketTiers.value.length - 1]
+  ticketTiers.value.push({ through: (last?.through ?? 0) + 100, ticket_type: 'single', count: 1 })
+}
+function ticketTierRange(index: number): string {
+  const from = index === 0 ? 1 : ticketTiers.value[index - 1]!.through + 1
+  return `第 ${from} – ${ticketTiers.value[index]!.through} 名`
+}
+
 // ── 不发货名单 ──
 const noPayoutText = ref('')
 const parsedIds = computed(() => [...new Set(noPayoutText.value.split(/[\s,，]+/).filter(Boolean))])
@@ -72,6 +108,7 @@ function resetNoPayout(): void {
 watch(() => props.settings, () => {
   resetBase()
   resetTiers()
+  resetTicketTiers()
   resetNoPayout()
 }, { immediate: true })
 
@@ -117,12 +154,12 @@ const shownVisits = computed(() =>
     <!-- 排名奖励 -->
     <div class="adm-card">
       <div class="adm-card-head">
-        <div><h3>排名奖励</h3><p class="sub">按截止名次递增，未覆盖的名次没有奖励（保存需二级密码）</p></div>
+        <div><h3>排名赠礼</h3><p class="sub">按截止名次递增，未覆盖的名次没有赠礼（保存需二级密码）</p></div>
         <span v-if="tiersDirty" class="adm-tag warn">有未保存的更改</span>
       </div>
       <form class="adm-card-body adm-form" @submit.prevent="emit('saveRewards', tiers.map((t) => ({ ...t })))">
         <div>
-          <div v-if="!tiers.length" class="adm-empty" style="padding: 16px">暂无档位，所有名次都没有奖励</div>
+          <div v-if="!tiers.length" class="adm-empty" style="padding: 16px">暂无档位，所有名次都没有赠礼</div>
           <div v-for="(tier, index) in tiers" :key="index" class="adm-tier">
             <div class="adm-field">
               <label class="range">{{ tier.through >= 1 ? tierRange(index) : '截止名次' }}</label>
@@ -130,7 +167,7 @@ const shownVisits = computed(() =>
             </div>
             <div class="adm-field">
               <label>每人积分</label>
-              <input v-model.number="tier.amount" class="adm-input" type="number" min="0" max="100000000" required aria-label="奖励积分">
+              <input v-model.number="tier.amount" class="adm-input" type="number" min="0" max="100000000" required aria-label="赠礼积分">
             </div>
             <button class="adm-btn danger sm" type="button" style="margin-bottom: 4px" aria-label="移除档位" @click="tiers.splice(index, 1)">移除</button>
           </div>
@@ -141,6 +178,43 @@ const shownVisits = computed(() =>
           <span style="flex: 1" />
           <button class="adm-btn ghost" type="button" :disabled="!tiersDirty || busy" @click="resetTiers">还原</button>
           <button class="adm-btn primary" type="submit" :disabled="!tiersDirty || !!tierError || busy">保存</button>
+        </div>
+      </form>
+    </div>
+
+    <!-- 打卡送抽卡券 -->
+    <div class="adm-card">
+      <div class="adm-card-head">
+        <div><h3>打卡送抽卡券</h3><p class="sub">按截止名次递增发放抽卡券，未覆盖的名次没有送券（保存需二级密码）</p></div>
+        <span v-if="ticketTiersDirty" class="adm-tag warn">有未保存的更改</span>
+      </div>
+      <form class="adm-card-body adm-form" @submit.prevent="emit('saveTicketRewards', ticketTiers.map((t) => ({ ...t })))">
+        <div>
+          <div v-if="!ticketTiers.length" class="adm-empty" style="padding: 16px">暂无档位，完成打卡不会额外发放抽卡券</div>
+          <div v-for="(tier, index) in ticketTiers" :key="index" class="adm-tier ticket">
+            <div class="adm-field">
+              <label class="range">{{ tier.through >= 1 ? ticketTierRange(index) : '截止名次' }}</label>
+              <input v-model.number="tier.through" class="adm-input" type="number" min="1" required aria-label="截止名次">
+            </div>
+            <div class="adm-field">
+              <label>券类型</label>
+              <select v-model="tier.ticket_type" class="adm-input" aria-label="券类型">
+                <option v-for="opt in TICKET_OPTIONS" :key="opt.value" :value="opt.value">{{ opt.label }}</option>
+              </select>
+            </div>
+            <div class="adm-field">
+              <label>数量</label>
+              <input v-model.number="tier.count" class="adm-input" type="number" min="1" max="1000" required aria-label="送券数量">
+            </div>
+            <button class="adm-btn danger sm" type="button" style="margin-bottom: 4px" aria-label="移除档位" @click="ticketTiers.splice(index, 1)">移除</button>
+          </div>
+        </div>
+        <p v-if="ticketTiersDirty && ticketTierError" class="adm-err" role="alert">{{ ticketTierError }}</p>
+        <div class="adm-actions">
+          <button class="adm-btn" type="button" @click="addTicketTier">+ 添加档位</button>
+          <span style="flex: 1" />
+          <button class="adm-btn ghost" type="button" :disabled="!ticketTiersDirty || busy" @click="resetTicketTiers">还原</button>
+          <button class="adm-btn primary" type="submit" :disabled="!ticketTiersDirty || !!ticketTierError || busy">保存</button>
         </div>
       </form>
     </div>
@@ -181,7 +255,7 @@ const shownVisits = computed(() =>
     <!-- 不发货名单 -->
     <div class="adm-card">
       <div class="adm-card-head">
-        <div><h3>不发货名单</h3><p class="sub">名单内用户的兑换订单显示成功但不调用 Credit 转账；每日打卡榜中置灰且不占名次，自己的积分奖励不变（保存需二级密码）</p></div>
+        <div><h3>不发货名单</h3><p class="sub">名单内用户的兑换订单显示成功但不调用 Credit 转账；每日打卡榜中置灰且不占名次，自己的积分赠礼不变（保存需二级密码）</p></div>
         <span v-if="noPayoutDirty" class="adm-tag warn">有未保存的更改</span>
       </div>
       <form class="adm-card-body adm-form" @submit.prevent="emit('saveNoPayout', parsedIds)">

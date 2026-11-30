@@ -345,3 +345,42 @@ async def test_streak_leaderboard_counts_workday_streaks_and_skips_listed_users(
         ("user_d", 1, 3, False, True),
     ]
     assert all("user_id" not in r for r in board["items"])
+
+
+async def test_checkin_ticket_reward_tiers_validate_and_grant(client):
+    await open_day(client)
+    # 非法配置：券类型不合法、数量越界
+    for bad in (
+        [{"through": 10, "ticket_type": "gold", "count": 1}],
+        [{"through": 10, "ticket_type": "single", "count": 0}],
+    ):
+        code, _ = await client.request("/api/admin/settings",
+                                       {"ticket_reward_tiers": bad, "secondary_secret": SECONDARY_SECRET}, admin=True)
+        assert code == 400, bad
+    # 保存需二级密码（不带二级密码、仅管理员登录时拒绝）
+    code, _ = await client.request("/api/admin/settings", {"ticket_reward_tiers": []}, user=ADMIN_USER_ID)
+    assert code == 403
+    # 合法配置：第 1-3 名送 2 张单抽券（后端会按截止名次排序保存）
+    code, _ = await client.request("/api/admin/settings", {
+        "ticket_reward_tiers": [
+            {"through": 3, "ticket_type": "single", "count": 2},
+            {"through": 5, "ticket_type": "single", "count": 1},
+        ],
+        "secondary_secret": SECONDARY_SECRET}, admin=True)
+    assert code == 200
+    assert (await client.request("/api/admin", admin=True))[1]["settings"]["ticket_reward_tiers"] == [
+        {"through": 3, "ticket_type": "single", "count": 2},
+        {"through": 5, "ticket_type": "single", "count": 1},
+    ]
+
+    # 用一个全新用户完成打卡，避免与其它用例共享顺序状态
+    entry = await complete(client, 900)
+    assert entry["rank"] >= 1
+    status = (await client.request("/api/status", user=900))[1]
+    expected = 2 if entry["rank"] <= 3 else (1 if entry["rank"] <= 5 else 0)
+    assert status["tickets"]["single"] == expected
+    # 幂等：重复完成不会重复发券
+    await complete(client, 900)
+    assert (await client.request("/api/status", user=900))[1]["tickets"]["single"] == expected
+    # 未登录访客无 tickets（返回 0）
+    assert (await client.request("/api/status"))[1]["tickets"] == {"single": 0, "ten": 0, "hundred": 0}

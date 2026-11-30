@@ -148,6 +148,36 @@ const topEntries = computed(() => {
   return (statusData.value?.leaderboard || []).slice(0, 5)
 })
 
+// 打卡送抽卡券档位（后端 ticket_reward_tiers）
+const ticketTypeLabel: Record<string, string> = { single: '单抽券', ten: '十连券', hundred: '百连券' }
+const ticketRewardRules = computed(() => {
+  let start = 1
+  return (statusData.value?.ticket_reward_tiers || []).map((tier) => {
+    const label = start === tier.through ? `第 ${start} 名` : `第 ${start}-${tier.through} 名`
+    start = tier.through + 1
+    return {
+      label,
+      text: `${tier.count} ${ticketTypeLabel[tier.ticket_type] || '抽卡券'}`,
+      count: tier.count,
+      type: tier.ticket_type,
+    }
+  })
+})
+
+// 当前用户持有的单抽券数量
+const singleTickets = computed(() => statusData.value?.tickets?.single ?? 0)
+
+// 完成打卡后本次赠送的单抽券数（按名次匹配送券档位）
+const grantedSingleTickets = computed(() => {
+  const rank = entry.value?.rank
+  if (!rank) return 0
+  const matched = (statusData.value?.ticket_reward_tiers || []).filter((t) => rank <= t.through)
+  if (!matched.length) return 0
+  const minThrough = Math.min(...matched.map((t) => t.through))
+  const tier = matched.find((t) => t.through === minThrough)
+  return tier && tier.ticket_type === 'single' ? tier.count : 0
+})
+
 function notify(message: string): void {
   notice.value = message
   window.clearTimeout(noticeTimer)
@@ -284,7 +314,8 @@ async function claimReward(): Promise<void> {
       statusData.value.quota = response.quota
     }
     identity.setWallet(response.wallet)
-    notify('🎉 站内积分领取成功，已存入您的钱包！')
+    const ticketPart = grantedSingleTickets.value > 0 ? `，并获赠 ${grantedSingleTickets.value} 张单抽券` : ''
+    notify(`🎉 赠礼领取成功，积分已存入您的钱包${ticketPart}！`)
     playFeedbackSound('complete')
     triggerHaptic([30, 40, 30])
   } catch (error) {
@@ -467,7 +498,7 @@ onBeforeUnmount(() => {
         <!-- 快捷操作提示 -->
         <div class="stage-sub-hint">
           <span v-if="!completed">按 <kbd>Space</kbd> 空格键或点击屏幕任意位置进入下一步</span>
-          <span v-else class="text-success">🎉 今日打卡任务已顺利达成！请在右侧奖励栏领取积分。</span>
+          <span v-else class="text-success">🎉 今日打卡任务已顺利达成！请在右侧赠礼栏领取赠礼。</span>
         </div>
       </section>
 
@@ -549,7 +580,7 @@ onBeforeUnmount(() => {
           <div class="bento-card-header">
             <div class="bento-title-group">
               <span class="bento-icon">🎁</span>
-              <h2 class="bento-title">今日打卡奖励</h2>
+              <h2 class="bento-title">今日打卡赠礼</h2>
             </div>
             <div class="deadline-pill">
               🕒 开放打卡时间 {{ statusData?.deadline ?? '22:00' }}
@@ -571,6 +602,25 @@ onBeforeUnmount(() => {
                 <strong>{{ tier.amount }}</strong> 积分
               </div>
             </div>
+            <div
+              v-for="tier in ticketRewardRules"
+              :key="'t-' + tier.label"
+              class="reward-tier-row ticket-tier"
+            >
+              <div class="tier-left">
+                <span class="crown-icon">🎟️</span>
+                <span class="tier-label">{{ tier.label }}<span class="ticket-tag">送券</span></span>
+              </div>
+              <div class="tier-amount">
+                <strong>{{ tier.count }}</strong> {{ ticketTypeLabel[tier.type] || '抽卡券' }}
+              </div>
+            </div>
+          </div>
+
+          <!-- 我的抽卡券 -->
+          <div class="my-tickets-bar">
+            <span class="my-tickets-label">🎟️ 我的抽卡券</span>
+            <span class="my-tickets-value">{{ singleTickets }} 单抽券</span>
           </div>
 
           <!-- 打卡结算领奖区 (当用户已完成打卡时高亮) -->
@@ -579,7 +629,8 @@ onBeforeUnmount(() => {
               <div class="claim-rank">
                 今日排名：<strong v-if="entry.skipped">不计入排名</strong><strong v-else>第 {{ entry.rank }} 位</strong>
               </div>
-              <div class="claim-pts">奖励积分：<strong>{{ entry.amount }} 积分</strong></div>
+              <div class="claim-pts">赠礼积分：<strong>{{ entry.amount }} 积分</strong></div>
+              <div v-if="grantedSingleTickets > 0" class="claim-pts claim-ticket">赠送抽卡券：<strong>{{ grantedSingleTickets }} 单抽券</strong></div>
             </div>
             <button
               v-if="entry.reward_status === 'unclaimed'"
@@ -588,15 +639,15 @@ onBeforeUnmount(() => {
               :disabled="busy"
               @click="claimReward"
             >
-              {{ busy ? '领取中…' : '立即领取积分 💰' }}
+              {{ busy ? '领取中…' : '立即领取赠礼' }}
             </button>
             <div v-else class="claimed-badge">
-              ✓ 积分已到账
+              ✓ 赠礼已到账
             </div>
           </div>
 
           <div v-else-if="!statusData?.user" class="login-prompt-box">
-            <p>登录 LINUX DO 账号后完成打卡，即可参与每日排位并赢取积分奖励。</p>
+            <p>登录 LINUX DO 账号后完成打卡，即可参与每日排位并赢取积分赠礼。</p>
             <RouterLink class="btn-primary btn-sm" :to="loginUrl('/')">
               立即登录
             </RouterLink>
@@ -1109,6 +1160,9 @@ onBeforeUnmount(() => {
 .tier-amount {
   font-size: 13px;
   color: var(--text-muted);
+  text-align: right;
+  white-space: nowrap;
+  min-width: 96px;
 }
 
 .tier-amount strong {
@@ -1116,6 +1170,54 @@ onBeforeUnmount(() => {
   font-weight: 800;
   color: var(--primary);
   font-variant-numeric: tabular-nums;
+}
+
+.reward-tier-row.ticket-tier {
+  background: var(--amber-light);
+  border-color: var(--amber-border);
+}
+
+.reward-tier-row.ticket-tier .tier-amount strong {
+  color: #d97706;
+}
+
+.ticket-tag {
+  margin-left: 6px;
+  font-size: 10px;
+  font-weight: 700;
+  color: #b45309;
+  background: var(--bg-card);
+  border: 1px solid var(--amber-border);
+  padding: 1px 5px;
+  border-radius: var(--radius-pill);
+}
+
+.my-tickets-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 12px;
+  padding: 8px 14px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-subtle);
+  border: 1px dashed var(--border);
+  font-size: 13px;
+}
+
+.my-tickets-label {
+  color: var(--text-muted);
+}
+
+.my-tickets-value {
+  font-weight: 700;
+  color: var(--text-main);
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+
+.claim-pts.claim-ticket strong {
+  color: #d97706;
 }
 
 .claim-action-panel {

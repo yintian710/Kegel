@@ -49,7 +49,7 @@ const recentRewards = computed(() => props.data.rewards.slice(0, 6))
     <div class="adm-card adm-stat">
       <span class="label">打卡规则</span>
       <span class="value">{{ data.settings.min_step_seconds }} 秒<small style="font-size: 13px; font-weight: 600; color: var(--text-muted)"> / 次</small></span>
-      <span class="hint">{{ data.settings.reward_tiers.length }} 档名次奖励 · 不发货名单 {{ data.settings.no_payout_user_ids?.length ?? 0 }} 人</span>
+      <span class="hint">{{ data.settings.reward_tiers.length }} 档名次赠礼 · 不发货名单 {{ data.settings.no_payout_user_ids?.length ?? 0 }} 人</span>
     </div>
   </div>
 
@@ -105,13 +105,13 @@ const recentRewards = computed(() => props.data.rewards.slice(0, 6))
 
     <div class="adm-card">
       <div class="adm-card-head">
-        <h3>最近奖励</h3>
+        <h3>最近赠礼</h3>
         <button class="adm-btn sm ghost" type="button" @click="emit('goto', 'logs')">查看全部</button>
       </div>
       <div class="adm-tablewrap" style="margin-top: 12px; max-height: 320px">
         <table class="adm-table">
           <tbody>
-            <tr v-if="!recentRewards.length"><td class="adm-empty">暂无奖励记录</td></tr>
+            <tr v-if="!recentRewards.length"><td class="adm-empty">暂无赠礼记录</td></tr>
             <tr v-for="item in recentRewards" :key="`${item.day}-${item.user_id}`">
               <td><b>@{{ item.username }}</b><div class="muted" style="font-size: 12px">{{ item.day }} · 第 {{ item.rank }} 名</div></td>
               <td>{{ item.amount }} 分</td>

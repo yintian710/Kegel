@@ -30,7 +30,7 @@ const statusMap: Record<Purchase['status'], { text: string; color: string; bg: s
 }
 
 const kindMap: Record<string, string> = {
-  checkin: '每日打卡奖励',
+  checkin: '每日打卡赠礼',
   admin_credit: '管理员增加积分',
   shop_purchase: '商品兑换扣除',
   shop_refund: '发货失败退款',

@@ -53,12 +53,12 @@ def validate_settings(body: dict[str, Any]) -> dict[str, Any]:
     if "reward_tiers" in body:
         tiers = body["reward_tiers"]
         if not isinstance(tiers, list) or not 1 <= len(tiers) <= 20:
-            raise APIError("奖励需配置 1–20 个连续档位")
+            raise APIError("赠礼需配置 1–20 个连续档位")
         previous = 0
         normalized = []
         for tier in tiers:
             if not isinstance(tier, dict):
-                raise APIError("奖励档位格式错误")
+                raise APIError("赠礼档位格式错误")
             through = tier.get("through")
             try:
                 amount = credits.parse_points(tier.get("amount"))
@@ -256,6 +256,7 @@ async def status_view(user: dict | None, now: float, subject: str = "") -> dict:
     if session and not session["eligible"] and user and day["opened_at"] is not None and not pending:
         session = None
     streak_days = await _workday_streak(identity, day["day"]) if user else 0
+    tickets = await titles.user_tickets(user["id"]) if user else {"single": 0, "ten": 0, "hundred": 0}
     ranks = await _effective_ranks(day["day"])
     board = [{"rank": ranks.get(row["user_id"]), "position": row["rank"], "skipped": ranks.get(row["user_id"]) is None,
               "username": row["username"], "amount": row["amount"], "reward_status": row["reward_status"],
@@ -266,12 +267,13 @@ async def status_view(user: dict | None, now: float, subject: str = "") -> dict:
             "opened_at": timeutil.iso_time(day["opened_at"]), "open_reason": day["open_reason"],
             "deadline": config["deadline"], "timezone": Settings.SITE_TZ_NAME,
             "min_step_seconds": config["min_step_seconds"], "reward_tiers": config["reward_tiers"],
+            "ticket_reward_tiers": config["ticket_reward_tiers"],
             "wallet": await credits.wallet_view(identity) if user else None,
             "quota": await catalog.quota_view(day["day"]), "oauth_ready": Settings.oauth_ready(),
             "total": (await fetch_one("SELECT COUNT(*) AS n FROM entries WHERE day=$1", day["day"]))["n"],
             "entry": _ranked(entry_view(entry, streak_days if entry else None), ranks),
             "session": practice.view(session, now), "review": pending,
-            "streak_days": streak_days, "leaderboard": board}
+            "streak_days": streak_days, "leaderboard": board, "tickets": tickets}
 
 
 async def practice_api_view(user: dict | None, today: str) -> dict:

@@ -19,10 +19,10 @@ const a = useAdmin()
 
 const tabs: Array<{ key: AdminTab; label: string; icon: AdminIconName; title: string; desc: string }> = [
   { key: 'dashboard', label: '概览', icon: 'dashboard', title: '概览', desc: '今日运行状态与待处理事项' },
-  { key: 'rules', label: '打卡规则', icon: 'rules', title: '打卡规则', desc: '开放时间、排名奖励、访问审核与不发货名单' },
+  { key: 'rules', label: '打卡规则', icon: 'rules', title: '打卡规则', desc: '开放时间、排名赠礼、访问审核与不发货名单' },
   { key: 'shop', label: '商店', icon: 'shop', title: '商店与订单', desc: '商品上下架、兑换订单与人工对账' },
   { key: 'users', label: '用户与积分', icon: 'users', title: '用户与积分', desc: '查询用户并手动增加积分' },
-  { key: 'logs', label: '记录', icon: 'logs', title: '记录', desc: '每日奖励领取与练习触发明细' },
+  { key: 'logs', label: '记录', icon: 'logs', title: '记录', desc: '每日赠礼领取与练习触发明细' },
 ]
 
 const tab = computed<AdminTab>(() => {
@@ -114,6 +114,7 @@ onMounted(a.init)
           :busy="a.busy.value"
           @save-base="a.saveBase"
           @save-rewards="a.saveRewards"
+          @save-ticket-rewards="a.saveTicketRewards"
           @save-no-payout="a.saveNoPayout"
           @review="a.review"
         />

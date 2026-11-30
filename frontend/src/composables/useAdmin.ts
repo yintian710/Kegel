@@ -12,6 +12,7 @@ import {
   type RewardTier,
   type SaveProductInput,
   type Settings,
+  type TicketRewardTier,
 } from '../api'
 import { useIdentity } from './useIdentity'
 
@@ -164,11 +165,11 @@ export function useAdmin() {
     if (!data.value) return
     const settings = data.value.settings
     ask({
-      title: '保存排名奖励',
-      description: '修改排名奖励会调整用户每日打卡可领取的站内积分。',
+      title: '保存排名赠礼',
+      description: '修改排名赠礼会调整用户每日打卡可领取的站内积分。',
       check: '我已核对各档位名次与积分数值，确认保存生效。',
       secret: true,
-      success: '排名奖励已保存',
+      success: '排名赠礼已保存',
       run: (secret) => admin.saveSettings(
         { ...settings, reward_tiers: tiers, secondary_secret: secret, secondary_password: secret },
         headers(secret),
@@ -176,8 +177,23 @@ export function useAdmin() {
     })
   }
 
-  function saveNoPayout(ids: string[]): void {
+  function saveTicketRewards(tiers: TicketRewardTier[]): void {
+    if (!data.value) return
+    const settings = data.value.settings
     ask({
+      title: '保存打卡送券赠礼',
+      description: '修改打卡送抽卡券规则，用户完成打卡后按名次自动发放对应券。',
+      check: '我已核对各档位名次与送券类型、数量，确认保存生效。',
+      secret: true,
+      success: '打卡送券赠礼已保存',
+      run: (secret) => admin.saveSettings(
+        { ...settings, ticket_reward_tiers: tiers, secondary_secret: secret, secondary_password: secret },
+        headers(secret),
+      ),
+    })
+  }
+
+  function saveNoPayout(ids: string[]): void {    ask({
       title: '保存不发货名单',
       description: `名单共 ${ids.length} 人。名单内用户的兑换订单仍显示成功，但不会调用 Credit 转账。`,
       check: '我已核对名单，确认保存生效。',
@@ -348,7 +364,7 @@ export function useAdmin() {
     uncertainOrders, flaggedVisits, todoCount,
     toast, dismissToast, init, reload,
     ask, cancelAsk, confirmAsk,
-    saveBase, saveRewards, saveNoPayout, review, openToday,
+    saveBase, saveRewards, saveTicketRewards, saveNoPayout, review, openToday,
     saveProduct, archiveProduct, reconcile, checkOrder, checkAll,
     search, openCredit, closeCredit, submitCredit,
   }

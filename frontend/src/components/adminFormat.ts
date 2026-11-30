@@ -20,7 +20,7 @@ export const purchaseStatus: Record<Purchase['status'], { label: string; tone: '
 export const rewardStatus: Record<string, { label: string; tone: 'ok' | 'warn' | 'plain' }> = {
   unclaimed: { label: '未领取', tone: 'warn' },
   credited: { label: '已入钱包', tone: 'ok' },
-  none: { label: '无奖励', tone: 'plain' },
+  none: { label: '无赠礼', tone: 'plain' },
 }
 
 // 距结束还剩多久，如「2 天 3 小时」「45 分钟」；已结束返回「已结束」

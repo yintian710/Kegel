@@ -7,6 +7,8 @@ export interface User {
 }
 
 export interface RewardTier { through: number; amount: number }
+export type CheckinTicketType = 'single' | 'ten' | 'hundred'
+export interface TicketRewardTier { through: number; ticket_type: CheckinTicketType; count: number }
 export interface Wallet { balance: number }
 export interface Quota { limit: string; used: string; remaining: string }
 
@@ -55,6 +57,7 @@ export interface StatusData {
   timezone: string
   min_step_seconds: number
   reward_tiers: RewardTier[]
+  ticket_reward_tiers?: TicketRewardTier[]
   wallet: Wallet | null
   quota: Quota
   oauth_ready: boolean
@@ -64,6 +67,7 @@ export interface StatusData {
   review: Review | null
   leaderboard: CheckinLeaderboardItem[]
   streak_days?: number
+  tickets?: TicketBalances
 }
 
 export interface SessionStartInput {
@@ -226,7 +230,7 @@ export interface DonationsData {
 export interface DonationPayment { action: string; fields: Record<string, string> }
 export interface DonationCreateData { order: DonationOrder; payment: DonationPayment }
 
-export interface Settings { deadline: string; min_step_seconds: number; reward_tiers: RewardTier[]; condition_url: string; no_payout_user_ids: string[] }
+export interface Settings { deadline: string; min_step_seconds: number; reward_tiers: RewardTier[]; ticket_reward_tiers: TicketRewardTier[]; condition_url: string; no_payout_user_ids: string[] }
 export interface AdminVisit { user_id: string; username: string; count: number; last_seen: string; reason: string; approved: boolean | number }
 export interface AdminWallet { user_id: string; username: string; balance: number }
 export interface PracticeTrigger {

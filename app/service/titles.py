@@ -45,6 +45,11 @@ def _tickets_of(state: dict) -> dict[str, int]:
     return {t: int(state[TICKET_COL[t]]) for t in TICKET_TYPES}
 
 
+async def user_tickets(user_id: str) -> dict[str, int]:
+    """返回用户当前各券型持有数（无记录时视为 0）。"""
+    return _tickets_of(await _state(user_id))
+
+
 async def _config(key: str, default: Any) -> Any:
     row = await fetch_one("SELECT value FROM title_config WHERE key=$1", key)
     if not row:

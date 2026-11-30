@@ -109,7 +109,7 @@ onMounted(() => {
                 <th>用户</th>
                 <th>连续打卡</th>
                 <th>完成时间</th>
-                <th style="text-align:right">积分奖励</th>
+                <th style="text-align:right">积分赠礼</th>
               </tr>
             </thead>
             <tbody>

@@ -18,7 +18,7 @@ const triggers = computed(() => props.triggers.filter((t) => !q.value || t.usern
   <div class="adm-card">
     <div class="adm-card-head">
       <div class="adm-seg">
-        <button type="button" :class="{ on: view === 'rewards' }" @click="view = 'rewards'">每日奖励 <em>{{ rewards.length }}</em></button>
+        <button type="button" :class="{ on: view === 'rewards' }" @click="view = 'rewards'">每日赠礼 <em>{{ rewards.length }}</em></button>
         <button type="button" :class="{ on: view === 'triggers' }" @click="view = 'triggers'">练习触发 <em>{{ triggers.length }}</em></button>
       </div>
       <div class="adm-search">
@@ -31,7 +31,7 @@ const triggers = computed(() => props.triggers.filter((t) => !q.value || t.usern
       <table class="adm-table">
         <thead><tr><th>日期 / 名次</th><th>用户</th><th>积分</th><th>状态</th><th>完成时间</th><th>领取时间</th></tr></thead>
         <tbody>
-          <tr v-if="!rewards.length"><td colspan="6" class="adm-empty">暂无奖励记录</td></tr>
+          <tr v-if="!rewards.length"><td colspan="6" class="adm-empty">暂无赠礼记录</td></tr>
           <tr v-for="item in rewards" :key="`${item.day}-${item.user_id}`">
             <td class="nowrap">{{ item.day }} · <b>#{{ item.rank }}</b></td>
             <td>@{{ item.username }}</td>
