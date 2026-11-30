@@ -561,7 +561,8 @@ onUnmounted(() => {
             </div>
           </div>
 
-          <!-- 已拥有的称号网格 -->
+          <!-- 已拥有的称号网格（超出高度在卡片内滚动） -->
+          <div class="owned-grid-scroll">
           <div class="owned-grid">
             <div v-if="!ownedTitles.length" class="empty-owned-hint">
               <span>背包空空如也，快去「抽取称号」试试手气吧！</span>
@@ -590,6 +591,7 @@ onUnmounted(() => {
               </button>
             </div>
           </div>
+          </div>
         </div>
 
         <!-- TAB 3: 称号图鉴陈列室 -->
@@ -616,7 +618,8 @@ onUnmounted(() => {
             </button>
           </div>
 
-          <!-- 现代勋章陈列墙 -->
+          <!-- 现代勋章陈列墙（超出高度在卡片内滚动） -->
+          <div class="gallery-grid-scroll">
           <div class="gallery-grid">
             <div
               v-for="item in filteredGallery"
@@ -637,6 +640,7 @@ onUnmounted(() => {
                 {{ item.owned ? `已收集 · 拥有 ${item.copies} 张` : '未获得' }}
               </span>
             </div>
+          </div>
           </div>
         </div>
       </div>
@@ -1283,6 +1287,34 @@ onUnmounted(() => {
   text-align: center;
   color: var(--text-dim);
   font-size: 13px;
+}
+
+/* 两个网格统一在容器内滚动：高度有下限（少时不留大空白）也有上限（多时不撑长整页），表头类元素固定 */
+.owned-grid-scroll,
+.gallery-grid-scroll {
+  min-height: 260px;
+  max-height: min(56vh, 620px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding-right: 6px; /* 给滚动条留位置，避免遮住卡片边缘 */
+  scrollbar-width: thin;
+  scrollbar-color: var(--border) transparent;
+}
+
+.owned-grid-scroll::-webkit-scrollbar,
+.gallery-grid-scroll::-webkit-scrollbar {
+  width: 8px;
+}
+
+.owned-grid-scroll::-webkit-scrollbar-thumb,
+.gallery-grid-scroll::-webkit-scrollbar-thumb {
+  border-radius: 9999px;
+  background: var(--border);
+}
+
+.owned-grid-scroll::-webkit-scrollbar-thumb:hover,
+.gallery-grid-scroll::-webkit-scrollbar-thumb:hover {
+  background: var(--text-dim);
 }
 
 .owned-grid {
