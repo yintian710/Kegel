@@ -3,7 +3,7 @@ import { nextTick, onBeforeUnmount, ref, watch } from 'vue'
 
 // 统一的弹层容器：挂到 body、固定高层级，居中弹窗或右侧抽屉。
 // 不使用原生 <dialog>，避免叠放层级依赖浏览器行为。
-const props = defineProps<{ open: boolean; label: string; side?: boolean }>()
+const props = defineProps<{ open: boolean; label: string; side?: boolean; wide?: boolean }>()
 const emit = defineEmits<{ close: [] }>()
 
 // 多层弹层（如抽屉里再弹确认框）时，只有最上层响应键盘
@@ -65,7 +65,7 @@ onBeforeUnmount(release)
 <template>
   <Teleport to="body">
     <Transition name="adm-modal">
-      <div v-if="open" class="adm-overlay" :class="{ side }" :style="{ zIndex: layer }" @mousedown.self="emit('close')">
+      <div v-if="open" class="adm-overlay" :class="{ side, wide }" :style="{ zIndex: layer }" @mousedown.self="emit('close')">
         <div ref="panel" class="adm-panel" role="dialog" aria-modal="true" :aria-label="label">
           <slot />
         </div>

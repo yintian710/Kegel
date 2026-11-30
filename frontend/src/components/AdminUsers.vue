@@ -5,7 +5,7 @@ import AdminIcon from './AdminIcon.vue'
 import { initial } from './adminFormat'
 
 const props = defineProps<{ wallets: AdminWallet[]; users: AdminUser[] | null; creditEnabled: boolean; busy: boolean }>()
-const emit = defineEmits<{ search: [query: string]; credit: [user: AdminWallet | AdminUser] }>()
+const emit = defineEmits<{ search: [query: string]; credit: [user: AdminWallet | AdminUser]; detail: [user: AdminWallet | AdminUser] }>()
 
 const query = ref('')
 const searched = ref('')
@@ -42,7 +42,11 @@ function submit(): void {
         <tbody>
           <tr v-if="!shown.length"><td colspan="4" class="adm-empty">没有找到用户</td></tr>
           <tr v-for="user in shown" :key="user.user_id">
-            <td><span class="adm-user"><span class="adm-avatar">{{ initial(user.username) }}</span>@{{ user.username }}</span></td>
+            <td>
+              <button class="adm-user adm-user-link" type="button" :title="`查看 @${user.username} 的打卡明细`" @click="emit('detail', user)">
+                <span class="adm-avatar">{{ initial(user.username) }}</span>@{{ user.username }}
+              </button>
+            </td>
             <td class="mono muted">{{ user.user_id }}</td>
             <td><b v-if="'balance' in user">{{ user.balance.toLocaleString() }}</b><span v-else class="muted">—</span></td>
             <td class="r">
@@ -56,3 +60,9 @@ function submit(): void {
     </div>
   </div>
 </template>
+
+<style scoped>
+.adm-user-link { border: 0; background: transparent; padding: 0; font: inherit; color: inherit; cursor: pointer; border-radius: var(--radius-sm); }
+.adm-user-link:hover { color: var(--primary); }
+.adm-user-link:hover .adm-avatar { box-shadow: 0 0 0 2px var(--primary-border); }
+</style>

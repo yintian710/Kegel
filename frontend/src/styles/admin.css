@@ -335,6 +335,7 @@
   border-radius: var(--radius-lg) 0 0 var(--radius-lg);
   border-right: 0;
 }
+.adm-overlay.wide .adm-panel { width: min(760px, 100%); }
 .adm-panel > form { display: flex; flex-direction: column; flex: 1; min-height: 0; }
 .adm-overlay.side .adm-dialog-body { flex: 1; overflow: auto; }
 .adm-modal-enter-active, .adm-modal-leave-active { transition: opacity 0.18s ease; }

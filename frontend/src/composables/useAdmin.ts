@@ -6,6 +6,7 @@ import {
   type AdminOverviewData,
   type AdminUser,
   type AdminVisit,
+  type AdminUserCheckinsData,
   type AdminWallet,
   type Product,
   type Purchase,
@@ -50,6 +51,11 @@ export function useAdmin() {
   const confirmError = ref('')
   const creditTarget = ref<AdminWallet | AdminUser | null>(null)
   const creditError = ref('')
+  const detailTarget = ref<AdminUser | AdminWallet | null>(null)
+  const detailData = ref<AdminUserCheckinsData | null>(null)
+  const detailLoading = ref(false)
+  const detailError = ref('')
+  let detailSeq = 0
   let creditRequest: { id: string; amount: string } | null = null
   let toastSeq = 0
 
@@ -359,13 +365,41 @@ export function useAdmin() {
     }
   }
 
+  // ── 打卡明细弹框（只读，不需要二级密码） ──
+  async function openDetail(user: AdminUser | AdminWallet): Promise<void> {
+    const seq = ++detailSeq
+    detailTarget.value = user
+    detailData.value = null
+    detailError.value = ''
+    detailLoading.value = true
+    try {
+      const result = await admin.userCheckins(user.user_id, 60, headers())
+      if (seq !== detailSeq) return
+      detailData.value = result
+    } catch (error) {
+      if (seq !== detailSeq) return
+      handleAuth(error)
+      detailError.value = errorText(error)
+    } finally {
+      if (seq === detailSeq) detailLoading.value = false
+    }
+  }
+  function closeDetail(): void {
+    detailSeq++
+    detailTarget.value = null
+    detailData.value = null
+    detailError.value = ''
+    detailLoading.value = false
+  }
+
   return {
     data, loading, busy, denied, users, toasts, pending, confirmError, creditTarget, creditError,
+    detailTarget, detailData, detailLoading, detailError,
     uncertainOrders, flaggedVisits, todoCount,
     toast, dismissToast, init, reload,
     ask, cancelAsk, confirmAsk,
     saveBase, saveRewards, saveTicketRewards, saveNoPayout, review, openToday,
     saveProduct, archiveProduct, reconcile, checkOrder, checkAll,
-    search, openCredit, closeCredit, submitCredit,
+    search, openCredit, closeCredit, submitCredit, openDetail, closeDetail,
   }
 }

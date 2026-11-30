@@ -19,6 +19,11 @@ os.environ.update({
     "AUTO_LOGIN_ENABLED": "", "AUTO_LOGIN_USER_ID": "", "AUTO_LOGIN_USERNAME": "yintian", "AUTO_LOGIN_NAME": "",
 })
 
+# pgserver 的进程锁写死在 platformdirs 的 runtime 目录（部分沙箱下不可写），
+# 导入前把 runtime 目录重定向到可写的临时目录。
+import platformdirs as _platformdirs
+_platformdirs.user_runtime_path = lambda *a, **kw: _PAYMENT_LOG.parent  # noqa: E731
+
 import httpx
 import pgserver
 import pytest

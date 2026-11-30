@@ -6,10 +6,34 @@ import { useIdentity } from '../composables/useIdentity'
 
 const route = useRoute()
 const router = useRouter()
-const { user, wallet, streakDays, oauthReady, loaded, loading, refresh } = useIdentity()
+const { user, wallet, streakDays, equippedTitle, oauthReady, loaded, loading, refresh } = useIdentity()
 const loadFailed = ref(false)
 const userMenuOpen = ref(false)
 const menuRef = ref<HTMLElement | null>(null)
+
+// 佩戴称号徽章的各等级配色（底色按等级）
+const rarityBadgeStyle: Record<string, { color: string; bg: string; border: string }> = {
+  UR: { color: '#b45309', bg: '#fef3c7', border: '#fcd34d' },
+  SSR: { color: '#7c3aed', bg: '#ede9fe', border: '#c4b5fd' },
+  SR: { color: '#2563eb', bg: '#dbeafe', border: '#93c5fd' },
+  R: { color: '#059669', bg: '#d1fae5', border: '#6ee7b7' },
+  N: { color: '#6b7280', bg: '#f3f4f6', border: '#d1d5db' },
+}
+const equippedStyle = computed(() => {
+  const r = equippedTitle.value?.rarity
+  return r ? rarityBadgeStyle[r] : null
+})
+const equippedIcon = computed(() => {
+  const icon = equippedTitle.value?.icon
+  if (icon && icon.length <= 4 && !icon.includes('/')) return icon
+  switch (equippedTitle.value?.rarity) {
+    case 'UR': return '👑'
+    case 'SSR': return '💎'
+    case 'SR': return '🔮'
+    case 'R': return '🌿'
+    default: return '🪷'
+  }
+})
 
 const pages = [
   { path: '/', label: '首页', icon: '🏠' },
@@ -140,6 +164,18 @@ onBeforeUnmount(() => {
 
       <!-- 右侧快捷状态与工具栏 -->
       <div class="header-actions">
+        <!-- 当前佩戴称号徽章 (登录且已佩戴时显示，底色按等级) -->
+        <RouterLink
+          v-if="user && equippedTitle"
+          class="equipped-title-pill"
+          :to="{ path: '/titles', query: { ...carriedQuery, tab: 'owned' } }"
+          :title="`当前佩戴称号：${equippedTitle.name}（${equippedTitle.rarity}）`"
+          :style="equippedStyle ? { color: equippedStyle.color, background: equippedStyle.bg, borderColor: equippedStyle.border } : undefined"
+        >
+          <span class="equipped-pill-icon">{{ equippedIcon }}</span>
+          <span class="equipped-pill-name">{{ equippedTitle.name }}</span>
+        </RouterLink>
+
         <!-- 连续打卡天数胶囊 (登录后显示) -->
         <RouterLink
           v-if="user"
@@ -389,6 +425,36 @@ onBeforeUnmount(() => {
   filter: brightness(1.05);
 }
 
+.equipped-title-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 12px;
+  border-radius: var(--radius-pill);
+  font-size: 13px;
+  font-weight: 600;
+  text-decoration: none;
+  border: 1px solid transparent;
+  transition: all 0.2s ease;
+  max-width: 180px;
+}
+
+.equipped-title-pill:hover {
+  transform: translateY(-1px);
+  filter: brightness(1.05);
+}
+
+.equipped-pill-icon {
+  font-size: 14px;
+  line-height: 1;
+}
+
+.equipped-pill-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .pill-text strong {
   font-weight: 700;
   font-variant-numeric: tabular-nums;
@@ -551,6 +617,9 @@ onBeforeUnmount(() => {
     display: none;
   }
   .streak-pill, .points-pill {
+    display: none;
+  }
+  .equipped-title-pill {
     display: none;
   }
 }

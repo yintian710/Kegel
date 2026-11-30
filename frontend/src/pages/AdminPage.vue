@@ -9,6 +9,7 @@ import AdminLogs from '../components/AdminLogs.vue'
 import AdminRules from '../components/AdminRules.vue'
 import AdminShop from '../components/AdminShop.vue'
 import AdminUsers from '../components/AdminUsers.vue'
+import AdminUserCheckinDialog from '../components/AdminUserCheckinDialog.vue'
 import type { AdminTab } from '../components/adminFormat'
 import { useAdmin } from '../composables/useAdmin'
 import '../styles/admin.css'
@@ -137,6 +138,7 @@ onMounted(a.init)
           :busy="a.busy.value"
           @search="a.search"
           @credit="a.openCredit"
+          @detail="a.openDetail"
         />
         <AdminLogs
           v-else
@@ -148,6 +150,13 @@ onMounted(a.init)
 
     <AdminConfirm :action="a.pending.value" :busy="a.busy.value" :error="a.confirmError.value" @confirm="a.confirmAsk" @cancel="a.cancelAsk" />
     <AdminCreditDialog :user="a.creditTarget.value" :busy="a.busy.value" :error="a.creditError.value" @submit="a.submitCredit" @cancel="a.closeCredit" />
+    <AdminUserCheckinDialog
+      :user="a.detailTarget.value"
+      :data="a.detailData.value"
+      :loading="a.detailLoading.value"
+      :error="a.detailError.value"
+      @close="a.closeDetail"
+    />
 
     <div class="adm-toasts" role="status" aria-live="polite">
       <div v-for="t in a.toasts.value" :key="t.id" class="adm-toast" :class="t.tone" @click="a.dismissToast(t.id)">{{ t.text }}</div>

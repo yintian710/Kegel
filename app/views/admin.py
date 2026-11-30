@@ -29,6 +29,17 @@ async def users(request: Request):
     return good({"users": await admin.search_users(queries[0])})
 
 
+@router.get("/admin/users/{user_id}/checkins")
+async def user_checkins(user_id: str, request: Request):
+    _admin(request)
+    raw = request.query_params.get("limit", "60")
+    try:
+        limit = int(raw)
+    except (TypeError, ValueError):
+        raise APIError("limit 必须是整数")
+    return good(await admin.user_checkins(user_id, limit))
+
+
 @router.post("/admin/open")
 async def open_today(request: Request):
     await json_body(request)

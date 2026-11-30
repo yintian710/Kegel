@@ -257,6 +257,7 @@ async def status_view(user: dict | None, now: float, subject: str = "") -> dict:
         session = None
     streak_days = await _workday_streak(identity, day["day"]) if user else 0
     tickets = await titles.user_tickets(user["id"]) if user else {"single": 0, "ten": 0, "hundred": 0}
+    equipped_title = await titles.equipped_badge(user["id"]) if user else None
     ranks = await _effective_ranks(day["day"])
     board = [{"rank": ranks.get(row["user_id"]), "position": row["rank"], "skipped": ranks.get(row["user_id"]) is None,
               "username": row["username"], "amount": row["amount"], "reward_status": row["reward_status"],
@@ -273,7 +274,8 @@ async def status_view(user: dict | None, now: float, subject: str = "") -> dict:
             "total": (await fetch_one("SELECT COUNT(*) AS n FROM entries WHERE day=$1", day["day"]))["n"],
             "entry": _ranked(entry_view(entry, streak_days if entry else None), ranks),
             "session": practice.view(session, now), "review": pending,
-            "streak_days": streak_days, "leaderboard": board, "tickets": tickets}
+            "streak_days": streak_days, "leaderboard": board, "tickets": tickets,
+            "equipped_title": equipped_title}
 
 
 async def practice_api_view(user: dict | None, today: str) -> dict:

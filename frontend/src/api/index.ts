@@ -68,6 +68,13 @@ export interface StatusData {
   leaderboard: CheckinLeaderboardItem[]
   streak_days?: number
   tickets?: TicketBalances
+  equipped_title?: EquippedTitleBadge | null
+}
+export interface EquippedTitleBadge {
+  id: string
+  rarity: Rarity
+  name: string
+  icon: string
 }
 
 export interface SessionStartInput {
@@ -254,6 +261,32 @@ export interface AdminOverviewData {
 }
 export interface AdminUser { user_id: string; username: string }
 export interface AdminUsersData { users: AdminUser[] }
+export interface AdminCheckinGift { type: string; label: string; count: number }
+export interface AdminCheckinDay {
+  day: string
+  rank: number
+  amount: number
+  reward_status: string
+  completed_at: string | null
+  claimed_at: string | null
+  steps: string[]
+  step_count: number
+  gifts: AdminCheckinGift[]
+}
+export interface AdminCheckinSummary {
+  checkin_days: number
+  points_earned: number
+  ldc_total: string
+  ldc_count: number
+  ticket_orders: number
+  ticket_draws: number
+  tickets_from_checkin: { single: number; ten: number; hundred: number }
+}
+export interface AdminUserCheckinsData {
+  user: AdminUser
+  summary: AdminCheckinSummary
+  days: AdminCheckinDay[]
+}
 export interface SaveSettingsInput extends Partial<Settings> { secondary_secret?: string; secondary_password?: string }
 export interface ReviewInput { user_id: string; approved: true }
 export interface AddPointsInput { user_id: string; amount: number | string; request_id: string; secondary_secret: string }
@@ -338,6 +371,7 @@ export const donations = {
 export const admin = {
   overview: (config?: RequestConfig) => get<AdminOverviewData>('/admin', config),
   users: (q: string, config?: RequestConfig) => get<AdminUsersData>('/admin/users', { ...config, params: { ...config?.params, q } }),
+  userCheckins: (userId: string, limit = 60, config?: RequestConfig) => get<AdminUserCheckinsData>(`/admin/users/${encodeURIComponent(userId)}/checkins`, { ...config, params: { ...config?.params, limit } }),
   open: (config?: RequestConfig) => post<EmptyData>('/admin/open', {}, config),
   saveSettings: (input: SaveSettingsInput, config?: RequestConfig) => post<EmptyData>('/admin/settings', input, config),
   review: (input: ReviewInput, config?: RequestConfig) => post<EmptyData>('/admin/review', input, config),

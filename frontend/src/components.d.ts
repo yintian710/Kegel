@@ -23,6 +23,7 @@ declare module 'vue' {
     AdminRecords: typeof import('./components/AdminRecords.vue')['default']
     AdminRules: typeof import('./components/AdminRules.vue')['default']
     AdminShop: typeof import('./components/AdminShop.vue')['default']
+    AdminUserCheckinDialog: typeof import('./components/AdminUserCheckinDialog.vue')['default']
     AdminUsers: typeof import('./components/AdminUsers.vue')['default']
     NConfigProvider: typeof import('naive-ui')['NConfigProvider']
     NDialogProvider: typeof import('naive-ui')['NDialogProvider']

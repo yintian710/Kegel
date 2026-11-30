@@ -57,6 +57,107 @@ async def search_users(query: str) -> list[dict]:
       ORDER BY (ranked.user_id=$1) DESC,ranked.username,ranked.user_id LIMIT 50""", query)
 
 
+_TICKET_LABEL = {"single": "单抽券", "ten": "十连券", "hundred": "百连券"}
+
+
+async def user_checkins(user_id: str, limit: int = 60) -> dict:
+    """管理端只读：某用户的每日打卡明细、赠礼、三次打卡时间与兑换汇总。"""
+    if not isinstance(user_id, str) or not user_id.isascii() or not user_id.isdecimal():
+        raise APIError("无效的用户 ID")
+    limit = max(1, min(int(limit), 200))
+    rows = await fetch(
+        "SELECT day,user_id,username,rank,amount,reward_status,completed_at,claimed_at,flow_id "
+        "FROM entries WHERE user_id=$1 ORDER BY day DESC LIMIT $2", user_id, limit)
+    if not rows:
+        return {"user": {"user_id": user_id, "username": await _username_of(user_id)},
+                "summary": _empty_summary(), "days": []}
+
+    username = rows[0]["username"]
+    days = [r["day"] for r in rows]
+    flow_ids = [r["flow_id"] for r in rows if r["flow_id"]]
+
+    # 三次打卡时间：从 practice_triggers 按 flow_id 聚合（第 1/2/3 次打点）
+    steps: dict[str, list[float]] = {}
+    if flow_ids:
+        for t in await fetch(
+                "SELECT flow_id,group_no,created_at FROM practice_triggers "
+                "WHERE flow_id = ANY($1::text[]) ORDER BY flow_id,group_no", flow_ids):
+            steps.setdefault(t["flow_id"], []).append(t["created_at"])
+
+    # 当天赠礼券：title_ticket_ledger reason=checkin, reference=checkin:{day}
+    gifts: dict[str, list[dict]] = {}
+    for g in await fetch(
+            "SELECT ticket_type,SUM(delta) AS cnt,reference FROM title_ticket_ledger "
+            "WHERE user_id=$1 AND reason='checkin' AND reference = ANY($2::text[]) "
+            "GROUP BY ticket_type,reference", user_id, [f"checkin:{d}" for d in days]):
+        if g["cnt"] and g["cnt"] > 0:
+            day = g["reference"].split(":", 1)[1]
+            gifts.setdefault(day, []).append(
+                {"type": g["ticket_type"], "label": _TICKET_LABEL.get(g["ticket_type"], g["ticket_type"]),
+                 "count": int(g["cnt"])})
+
+    day_items = []
+    for r in rows:
+        st = steps.get(r["flow_id"] or "", [])
+        day_items.append({
+            "day": r["day"], "rank": r["rank"], "amount": r["amount"],
+            "reward_status": r["reward_status"],
+            "completed_at": timeutil.iso_time(r["completed_at"]),
+            "claimed_at": timeutil.iso_time(r["claimed_at"]),
+            "steps": [timeutil.iso_time(s) for s in st],
+            "step_count": len(st),
+            "gifts": gifts.get(r["day"], []),
+        })
+
+    return {"user": {"user_id": user_id, "username": username},
+            "summary": await _checkin_summary(user_id, len(days)),
+            "days": day_items}
+
+
+async def _username_of(user_id: str) -> str:
+    rows = await fetch("SELECT username FROM points_wallets WHERE user_id=$1", user_id)
+    return rows[0]["username"] if rows else ""
+
+
+def _empty_summary() -> dict:
+    return {"checkin_days": 0, "points_earned": 0, "ldc_total": "0.00", "ldc_count": 0,
+            "ticket_orders": 0, "ticket_draws": 0,
+            "tickets_from_checkin": {"single": 0, "ten": 0, "hundred": 0}}
+
+
+async def _checkin_summary(user_id: str, checkin_days: int) -> dict:
+    """汇总：打卡天数、累计积分、累计兑换 LDC、抽卡券兑换与打卡获券。"""
+    summary = _empty_summary()
+    summary["checkin_days"] = checkin_days
+    earned = await fetch(
+        "SELECT COALESCE(SUM(amount),0) AS s FROM entries WHERE user_id=$1 AND reward_status='credited'",
+        user_id)
+    summary["points_earned"] = int(earned[0]["s"] or 0)
+
+    # 兑换：LDC 累计（成功/模拟）+ 抽卡券订单数与抽数
+    cents = 0.0
+    for p in await fetch(
+            "SELECT category,COUNT(*) AS cnt,status,"
+            "COALESCE(SUM(CASE WHEN category='LDC' THEN ROUND(ldc_amount::numeric*100) ELSE 0 END),0) AS cents,"
+            "COALESCE(SUM(draw_count),0) AS draws "
+            "FROM shop_purchases WHERE user_id=$1 GROUP BY category,status", user_id):
+        if p["status"] in ("success", "simulated"):
+            if p["category"] == "LDC":
+                summary["ldc_count"] += int(p["cnt"])
+                cents += int(p["cents"] or 0) / 100
+            elif p["category"] == "TICKET":
+                summary["ticket_orders"] += int(p["cnt"])
+                summary["ticket_draws"] += int(p["draws"] or 0)
+    summary["ldc_total"] = f"{cents:.2f}"
+
+    for t in await fetch(
+            "SELECT ticket_type,COALESCE(SUM(delta),0) AS cnt FROM title_ticket_ledger "
+            "WHERE user_id=$1 AND reason='checkin' GROUP BY ticket_type", user_id):
+        if t["ticket_type"] in summary["tickets_from_checkin"]:
+            summary["tickets_from_checkin"][t["ticket_type"]] = int(t["cnt"] or 0)
+    return summary
+
+
 async def approve_review(body: dict) -> None:
     if body.get("approved") is not True or not isinstance(body.get("user_id"), str):
         raise APIError("需指定审核账号并明确批准")

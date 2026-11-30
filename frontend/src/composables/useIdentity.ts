@@ -10,5 +10,6 @@ export function useIdentity() {
     setWallet: store.setWallet,
     setBalance: store.setBalance,
     setStreak: store.setStreak,
+    setEquippedTitle: store.setEquippedTitle,
   }
 }

@@ -1,11 +1,12 @@
 import { defineStore } from 'pinia'
 import { ref } from 'vue'
-import { loginUrl, status, type StatusData, type User, type Wallet } from '../api'
+import { loginUrl, status, type EquippedTitleBadge, type StatusData, type User, type Wallet } from '../api'
 
 export const useIdentityStore = defineStore('identity', () => {
   const user = ref<User | null>(null)
   const wallet = ref<Wallet | null>(null)
   const streakDays = ref<number>(0)
+  const equippedTitle = ref<EquippedTitleBadge | null>(null)
   const oauthReady = ref(false)
   const loaded = ref(false)
   const loading = ref(false)
@@ -20,6 +21,7 @@ export const useIdentityStore = defineStore('identity', () => {
       user.value = data.user
       wallet.value = data.wallet
       streakDays.value = data.entry?.streak_days ?? data.streak_days ?? 0
+      equippedTitle.value = data.equipped_title ?? null
       oauthReady.value = data.oauth_ready
       loaded.value = true
       return data
@@ -45,6 +47,10 @@ export const useIdentityStore = defineStore('identity', () => {
     streakDays.value = streak
   }
 
+  function setEquippedTitle(title: EquippedTitleBadge | null) {
+    equippedTitle.value = title
+  }
+
   async function requireLogin(next: '/' | '/practice' | '/shop' | '/titles' | '/donate' | '/admin' | '/leaderboard' | '/profile' | string): Promise<boolean> {
     if (!loaded.value) await refresh()
     if (oauthReady.value && !user.value) {
@@ -54,5 +60,5 @@ export const useIdentityStore = defineStore('identity', () => {
     return true
   }
 
-  return { user, wallet, streakDays, oauthReady, loaded, loading, refresh, setWallet, setBalance, setStreak, requireLogin }
+  return { user, wallet, streakDays, equippedTitle, oauthReady, loaded, loading, refresh, setWallet, setBalance, setStreak, setEquippedTitle, requireLogin }
 })

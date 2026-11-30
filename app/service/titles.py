@@ -50,6 +50,21 @@ async def user_tickets(user_id: str) -> dict[str, int]:
     return _tickets_of(await _state(user_id))
 
 
+async def equipped_badge(user_id: str) -> dict | None:
+    """返回用户当前佩戴称号的简要信息（图标/名称/稀有度），未佩戴返回 None。"""
+    state = await _state(user_id)
+    title_id = state["equipped_title_id"]
+    if not title_id:
+        return None
+    row = await fetch_one(
+        "SELECT d.id,d.rarity,c.name,c.icon FROM title_defs d "
+        "LEFT JOIN title_content c ON c.title_id=d.id WHERE d.id=$1", title_id)
+    if not row:
+        return None
+    return {"id": str(row["id"]), "rarity": row["rarity"], "name": row["name"] or "", "icon": row["icon"] or ""}
+
+
+
 async def _config(key: str, default: Any) -> Any:
     row = await fetch_one("SELECT value FROM title_config WHERE key=$1", key)
     if not row:

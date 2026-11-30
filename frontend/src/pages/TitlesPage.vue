@@ -22,8 +22,17 @@ const loading = ref(false)
 const busy = ref(false)
 const notice = ref('')
 const results = ref<DrawResultItem[]>([])
-const activeTab = ref<'draw' | 'owned' | 'gallery' | 'rank' | 'smelt' | 'craft'>('draw')
+const TAB_KEYS = ['draw', 'owned', 'gallery', 'rank', 'smelt', 'craft'] as const
+type TabKey = typeof TAB_KEYS[number]
+const route = useRoute()
+function tabFromQuery(): TabKey {
+  const q = route.query.tab
+  const key = Array.isArray(q) ? q[0] : q
+  return key && (TAB_KEYS as readonly string[]).includes(key) ? (key as TabKey) : 'draw'
+}
+const activeTab = ref<TabKey>(tabFromQuery())
 const galleryRarity = ref<'ALL' | Rarity>('ALL')
+const ownedRarity = ref<'ALL' | Rarity>('ALL')
 const rankBoard = ref<TitleLeaderboardData | null>(null)
 const rankLoading = ref(false)
 
@@ -204,12 +213,23 @@ const equippedItem = computed(() => {
   return data.value.collection.find(item => item.id === data.value?.equipped_title_id) || null
 })
 
-const ownedTitles = computed(() => {
+// 称号按稀有度从高到低排序（UR→SSR→SR→R→N），同级保持原顺序
+function sortByRarity<T extends { rarity: Rarity }>(list: T[]): T[] {
+  return [...list].sort((a, b) => rarityOrder.indexOf(a.rarity) - rarityOrder.indexOf(b.rarity))
+}
+
+const ownedList = computed(() => {
   return (data.value?.collection ?? []).filter(item => item.owned)
 })
 
+const ownedTitles = computed(() => {
+  const list = sortByRarity(ownedList.value)
+  if (ownedRarity.value === 'ALL') return list
+  return list.filter(item => item.rarity === ownedRarity.value)
+})
+
 const filteredGallery = computed(() => {
-  const list = data.value?.collection ?? []
+  const list = sortByRarity(data.value?.collection ?? [])
   if (galleryRarity.value === 'ALL') return list
   return list.filter(item => item.rarity === galleryRarity.value)
 })
@@ -311,6 +331,12 @@ async function refresh(): Promise<void> {
     if (data.value.wallet) {
       identity.setWallet(data.value.wallet)
     }
+    // 同步顶部导航佩戴称号徽章（以服务端数据为准）
+    const equippedId = data.value.equipped_title_id
+    const equippedItem = equippedId ? data.value.collection.find((c) => c.id === equippedId) : null
+    identity.setEquippedTitle(
+      equippedItem ? { id: equippedItem.id, rarity: equippedItem.rarity, name: equippedItem.name, icon: equippedItem.icon } : null
+    )
   } catch (error) {
     if (error instanceof ApiError && error.status === 401) {
       window.location.assign(loginUrl('/titles'))
@@ -454,6 +480,8 @@ async function equip(item: TitleItem): Promise<void> {
   try {
     const isCurrent = data.value?.equipped_title_id === item.id
     await titlesApi.equip({ title_id: isCurrent ? null : item.id })
+    // 立即同步顶部导航的佩戴称号徽章，无需刷新页面
+    identity.setEquippedTitle(isCurrent ? null : { id: item.id, rarity: item.rarity, name: item.name, icon: item.icon })
     playFeedbackSound('step')
     triggerHaptic(30)
     notify(isCurrent ? '已卸下称号' : `已装备称号「${item.name}」`)
@@ -568,7 +596,7 @@ onUnmounted(() => {
             @click="activeTab = 'owned'"
           >
             <span class="item-icon">👑</span>
-            <span class="item-text">我的称号 ({{ ownedTitles.length }})</span>
+            <span class="item-text">我的称号 ({{ ownedList.length }})</span>
             <span v-if="activeTab === 'owned'" class="active-arrow">➔</span>
           </button>
           <button
@@ -743,10 +771,31 @@ onUnmounted(() => {
           </div>
 
           <!-- 已拥有的称号网格（超出高度在卡片内滚动） -->
+          <div class="owned-rarity-filter">
+            <button
+              type="button"
+              class="filter-pill"
+              :class="{ active: ownedRarity === 'ALL' }"
+              @click="ownedRarity = 'ALL'"
+            >
+              全部 ({{ ownedList.length }})
+            </button>
+            <button
+              v-for="r in rarityOrder"
+              :key="r"
+              type="button"
+              class="filter-pill"
+              :class="{ active: ownedRarity === r }"
+              @click="ownedRarity = r"
+            >
+              {{ r }} ({{ ownedList.filter(i => i.rarity === r).length }})
+            </button>
+          </div>
           <div class="owned-grid-scroll">
           <div class="owned-grid">
             <div v-if="!ownedTitles.length" class="empty-owned-hint">
-              <span>背包空空如也，快去「抽取称号」试试手气吧！</span>
+              <span v-if="!ownedList.length">背包空空如也，快去「抽取称号」试试手气吧！</span>
+              <span v-else>该等级下暂未拥有称号，切换其他等级看看吧。</span>
             </div>
             <div
               v-for="item in ownedTitles"
@@ -1797,7 +1846,8 @@ onUnmounted(() => {
   gap: 18px;
 }
 
-.gallery-rarity-filter {
+.gallery-rarity-filter,
+.owned-rarity-filter {
   display: flex;
   align-items: center;
   gap: 8px;
