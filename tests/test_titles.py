@@ -185,6 +185,11 @@ async def test_checkin_grants_configured_tickets_and_is_idempotent(client):
     client.clock.advance(2)
     code, done = await client.request("/api/session/complete", {"token": session["token"]}, user=uid)
     assert code == 200, done
+    # 完成打卡本身不预发券
+    tickets = (await client.request("/api/titles", user=uid))[1]["tickets"]
+    assert tickets["ten"] == 0
+    # 点击领取后与积分一起发放
+    assert (await client.request("/api/claim", {}, user=uid))[0] == 200
     tickets = (await client.request("/api/titles", user=uid))[1]["tickets"]
     assert tickets["ten"] == 1
     # 重复发券（同一天）幂等
