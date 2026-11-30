@@ -16,6 +16,7 @@ os.environ.update({
     "LDC_DONATION_ENABLED": "false", "LDC_LIVE": "", "LDC_AUTO_DISPATCH": "", "LDC_CLIENT_ID": "",
     "LDC_CLIENT_SECRET": "", "LDC_API_BASE": "https://credit.linux.do", "DAILY_LDC_LIMIT": "800",
     "PAYMENT_LOG_PATH": str(_PAYMENT_LOG), "SNOWFLAKE_WORKER_ID": "1", "FRONTEND_BASE_PATH": "/",
+    "AUTO_LOGIN_ENABLED": "", "AUTO_LOGIN_USER_ID": "", "AUTO_LOGIN_USERNAME": "yintian", "AUTO_LOGIN_NAME": "",
 })
 
 import httpx

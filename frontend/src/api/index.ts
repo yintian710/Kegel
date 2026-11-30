@@ -307,8 +307,24 @@ export const shop = {
   purchase: (input: PurchaseInput, config?: RequestConfig) => post<PurchaseData>('/shop/purchase', input, config),
   checkOrder: (orderNo: string, config?: RequestConfig) => post<OrderCheckData>(`/shop/orders/${encodeURIComponent(orderNo)}/check`, {}, config),
 }
+export interface TitleRankRarity { kinds: number; total: number }
+export interface TitleRankItem {
+  rank: number
+  username: string
+  best_rarity: Rarity | null
+  title_kinds: number
+  title_total: number
+  by_rarity: Record<Rarity, TitleRankRarity>
+}
+export interface TitleLeaderboardData {
+  total_users: number
+  limit: number
+  items: TitleRankItem[]
+  me: { rank: number; best_rarity: Rarity | null; title_kinds: number; title_total: number } | null
+}
 export const titles = {
   get: (config?: RequestConfig) => get<TitleData>('/titles', config),
+  leaderboard: (config?: RequestConfig) => get<TitleLeaderboardData>('/titles/leaderboard', config),
   draw: (input: DrawInput, config?: RequestConfig) => post<DrawData>('/titles/draw', input, config),
   buyTicket: (input: { product_id: string; request_id: string }, config?: RequestConfig) => post<TicketPurchaseData>('/titles/tickets/purchase', input, config),
   equip: (input: { title_id: string | null }, config?: RequestConfig) => post<{ equipped_title_id: string | null }>('/titles/equip', input, config),

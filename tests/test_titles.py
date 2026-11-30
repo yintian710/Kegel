@@ -235,3 +235,56 @@ async def test_owned_cards_do_not_affect_draw(client, monkeypatch):
     assert result["is_new"] is False          # 记为重复副本
     row = await fetch_one("SELECT copies FROM user_titles WHERE user_id=$1 AND title_id=$2", str(uid), sr_id)
     assert row["copies"] == 2
+
+
+async def _own(uid: int, code_counts: dict[str, int]) -> None:
+    """给用户直接发放称号副本（走 grants，不经过抽卡）。"""
+    await execute("INSERT INTO points_wallets(user_id,username,balance) VALUES ($1,$2,0) "
+                  "ON CONFLICT(user_id) DO NOTHING", str(uid), f"user{uid}")
+    for code, count in code_counts.items():
+        await give_title_copies(uid, code, count)
+
+
+async def test_title_leaderboard_ranks_by_rarity_then_kinds_then_total(client):
+    await seed_pool()
+    await _own(1, {"N-01": 5})                                   # 只有 N
+    await _own(2, {"R-01": 1, "N-01": 9})                        # 只有 R
+    await _own(3, {"SR-01": 1})                                  # 只有 SR
+    await _own(4, {"SSR-01": 1})                                 # 1 种 SSR
+    await _own(5, {"SSR-01": 3})                                 # 1 种 SSR，副本更多 → 排在 4 前
+    await _own(6, {"SSR-01": 1, "SSR-02": 1})                    # 2 种 SSR → 排在 5 前
+    await _own(7, {"UR-01": 1})                                  # 有 UR
+    await _own(8, {"UR-01": 2})                                  # 同 1 种 UR，副本更多 → 第 1
+
+    code, board = await client.request("/api/titles/leaderboard", user=3)
+    assert code == 200
+    assert [(row["username"], row["rank"]) for row in board["items"]] == [
+        ("user8", 1), ("user7", 2), ("user6", 3), ("user5", 4), ("user4", 5),
+        ("user3", 6), ("user2", 7), ("user1", 8)]
+    assert board["total_users"] == 8
+    assert board["me"] == {"rank": 6, "best_rarity": "SR", "title_kinds": 1, "title_total": 1}
+    first = board["items"][0]
+    assert first["best_rarity"] == "UR" and first["title_kinds"] == 1 and first["title_total"] == 2
+    assert first["by_rarity"]["UR"] == {"kinds": 1, "total": 2}
+    assert first["by_rarity"]["SSR"] == {"kinds": 0, "total": 0}
+
+
+async def test_title_leaderboard_no_ur_always_after_ur(client):
+    await seed_pool()
+    await _own(1, {"N-01": 1, "N-02": 1, "R-01": 1, "SR-01": 1, "SSR-01": 1})  # 各等级都有，无 UR
+    await _own(2, {"UR-01": 1, "N-01": 1})                                     # 有 UR
+    code, board = await client.request("/api/titles/leaderboard")
+    assert [row["username"] for row in board["items"]] == ["user2", "user1"]
+    assert board["items"][1]["best_rarity"] == "SSR"
+    assert board["me"] is None
+
+
+async def test_title_leaderboard_tie_break_and_limit(client):
+    await seed_pool()
+    for uid in (11, 12, 13):
+        await _own(uid, {"N-01": 2})                             # 完全并列
+    code, board = await client.request("/api/titles/leaderboard")
+    assert [row["username"] for row in board["items"]] == ["user11", "user12", "user13"]
+    assert [row["rank"] for row in board["items"]] == [1, 2, 3]
+    small = await titles.title_leaderboard(None, limit=2)
+    assert len(small["items"]) == 2 and small["total_users"] == 3

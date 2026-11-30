@@ -23,6 +23,11 @@ async def title_home(request: Request):
     return good(await titles.title_view(user))
 
 
+@router.get("/titles/leaderboard")
+async def title_leaderboard(request: Request):
+    return good(await titles.title_leaderboard(current_user(request)))
+
+
 @router.post("/titles/draw")
 async def draw(request: Request):
     body = await json_body(request)

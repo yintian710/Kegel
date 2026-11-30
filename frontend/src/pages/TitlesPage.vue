@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref } from 'vue'
-import { ApiError, loginUrl, titles as titlesApi, type DrawResultItem, type Rarity, type TicketType, type TitleData, type TitleItem } from '../api'
+import { ApiError, loginUrl, titles as titlesApi, type DrawResultItem, type Rarity, type TicketType, type TitleData, type TitleItem, type TitleLeaderboardData } from '../api'
 import { useBodyAttributes } from '../composables/useBodyAttributes'
 import { useIdentity } from '../composables/useIdentity'
 import { playFeedbackSound, triggerHaptic } from '../composables/usePreferences'
@@ -22,8 +22,157 @@ const loading = ref(false)
 const busy = ref(false)
 const notice = ref('')
 const results = ref<DrawResultItem[]>([])
-const activeTab = ref<'draw' | 'owned' | 'gallery' | 'smelt'>('draw')
+const activeTab = ref<'draw' | 'owned' | 'gallery' | 'rank' | 'smelt' | 'craft'>('draw')
 const galleryRarity = ref<'ALL' | Rarity>('ALL')
+const rankBoard = ref<TitleLeaderboardData | null>(null)
+const rankLoading = ref(false)
+
+async function loadRank(): Promise<void> {
+  if (rankLoading.value) return
+  rankLoading.value = true
+  try {
+    rankBoard.value = await titlesApi.leaderboard()
+  } catch (error) {
+    notify(`读取称号排行失败：${messageOf(error)}`)
+  } finally {
+    rankLoading.value = false
+  }
+}
+
+
+// ── 熔炼 / 合成（与后端 SMELT_COST、NEXT_RARITY、ur_recipes 一致） ──────────────
+const SMELT_NEXT: Record<'N' | 'R' | 'SR', Rarity> = { N: 'R', R: 'SR', SR: 'SSR' }
+const SMELT_COST: Record<'N' | 'R' | 'SR', { random: number; target: number }> = {
+  N: { random: 3, target: 6 }, R: { random: 3, target: 6 }, SR: { random: 5, target: 10 },
+}
+const smeltInput = ref<'N' | 'R' | 'SR'>('N')
+const smeltMode = ref<'random' | 'target'>('random')
+const smeltPick = ref<Record<string, number>>({})
+const smeltTargetId = ref<string>('')
+
+function smeltMaxPick(item: TitleItem): number {
+  // 装备中的称号熔炼后至少保留 1 张
+  return Math.max(0, item.copies - (data.value?.equipped_title_id === item.id ? 1 : 0))
+}
+const smeltMaterials = computed(() =>
+  (data.value?.collection ?? []).filter((c) => c.owned && c.rarity === smeltInput.value && c.is_smeltable))
+const smeltTargets = computed(() =>
+  (data.value?.collection ?? []).filter((c) => c.rarity === SMELT_NEXT[smeltInput.value]))
+const smeltNeed = computed(() => SMELT_COST[smeltInput.value][smeltMode.value])
+const smeltPickedCount = computed(() => Object.values(smeltPick.value).reduce((sum, n) => sum + n, 0))
+const smeltCanSubmit = computed(() =>
+  smeltPickedCount.value === smeltNeed.value && (smeltMode.value !== 'target' || !!smeltTargetId.value))
+
+const smeltTargetOpen = ref(false)
+const smeltDropdownRef = ref<HTMLElement | null>(null)
+const selectedSmeltTarget = computed(() => smeltTargets.value.find((t) => String(t.id) === smeltTargetId.value))
+function chooseSmeltTarget(id: string | number): void {
+  smeltTargetId.value = String(id)
+  smeltTargetOpen.value = false
+}
+// 点击下拉以外区域时收起
+function onSmeltDocumentClick(event: MouseEvent): void {
+  if (smeltTargetOpen.value && smeltDropdownRef.value && !smeltDropdownRef.value.contains(event.target as Node)) {
+    smeltTargetOpen.value = false
+  }
+}
+
+function changeSmeltInput(r: 'N' | 'R' | 'SR'): void {
+  smeltInput.value = r
+  smeltTargetId.value = ''
+  smeltPick.value = {}
+}
+function setSmeltPick(item: TitleItem, value: number): void {
+  const count = Math.max(0, Math.min(Math.round(value) || 0, smeltMaxPick(item)))
+  const next = { ...smeltPick.value }
+  if (count <= 0) delete next[item.id]
+  else next[item.id] = count
+  smeltPick.value = next
+}
+function quickFillSmelt(): void {
+  const next: Record<string, number> = {}
+  let left = smeltNeed.value
+  for (const item of smeltMaterials.value) {
+    if (left <= 0) break
+    const take = Math.min(smeltMaxPick(item), left)
+    if (take > 0) { next[item.id] = take; left -= take }
+  }
+  smeltPick.value = next
+  if (left > 0) notify(`材料不足，还差 ${left} 张 ${smeltInput.value}`)
+}
+async function submitSmelt(): Promise<void> {
+  if (busy.value || !smeltCanSubmit.value) return
+  const materials = Object.entries(smeltPick.value).map(([title_id, count]) => ({ title_id, count }))
+  busy.value = true
+  try {
+    const result = await titlesApi.smelt({
+      mode: smeltMode.value,
+      input_rarity: smeltInput.value,
+      target_title_id: smeltMode.value === 'target' ? smeltTargetId.value : undefined,
+      materials,
+      request_id: crypto.randomUUID(),
+    })
+    const out = data.value?.collection.find((c) => String(c.id) === String(result.output.title_id))
+    playFeedbackSound('complete')
+    triggerHaptic([30, 60, 40])
+    notify(`熔炼成功：获得${result.output.is_new ? '新 ' : ''}「${out?.name ?? '称号'}」（${result.output.rarity}）`)
+    smeltPick.value = {}
+    smeltTargetId.value = ''
+    await refresh()
+  } catch (error) {
+    notify(`熔炼失败：${messageOf(error)}`)
+  } finally {
+    busy.value = false
+  }
+}
+
+// ── UR 合成 ──
+interface CraftRecipeView {
+  id: string
+  output: TitleItem | undefined
+  owned: boolean
+  materials: Array<{ code: string; title: TitleItem | undefined; have: number; need: number; enough: boolean }>
+  ready: boolean
+}
+const byCode = computed(() => new Map((data.value?.collection ?? []).map((c) => [c.code, c])))
+const craftRecipes = computed<CraftRecipeView[]>(() =>
+  (data.value?.recipes ?? []).map((recipe) => {
+    const output = byCode.value.get(recipe.output_code)
+    const needByCode = new Map<string, number>()
+    for (const code of recipe.materials) needByCode.set(code, (needByCode.get(code) ?? 0) + 1)
+    const materials = [...needByCode.entries()].map(([code, need]) => {
+      const title = byCode.value.get(code)
+      const usable = title ? Math.max(0, title.copies - (data.value?.equipped_title_id === title.id ? 1 : 0)) : 0
+      return { code, title, have: usable, need, enough: !!title && usable >= need }
+    })
+    const owned = !!output?.owned
+    return { id: recipe.id, output, owned, materials, ready: !owned && materials.every((m) => m.enough) }
+  }))
+async function submitCraft(recipe: CraftRecipeView): Promise<void> {
+  if (busy.value || !recipe.ready) return
+  const materials = recipe.materials.map((m) => ({ title_id: String(m.title!.id), count: m.need }))
+  busy.value = true
+  try {
+    const result = await titlesApi.craft({ recipe_id: recipe.id, materials, request_id: crypto.randomUUID() })
+    const out = data.value?.collection.find((c) => String(c.id) === String(result.output.title_id))
+    playFeedbackSound('complete')
+    triggerHaptic([30, 60, 40])
+    notify(`合成成功：获得至尊 UR「${out?.name ?? recipe.output?.name ?? '称号'}」`)
+    await refresh()
+  } catch (error) {
+    notify(`合成失败：${messageOf(error)}`)
+  } finally {
+    busy.value = false
+  }
+}
+
+function openRank(): void {
+  activeTab.value = 'rank'
+  if (!rankBoard.value) void loadRank()
+}
+
+// 排行页显示的等级顺序（从高到低）
+const rankRarities: Rarity[] = ['UR', 'SSR', 'SR', 'R', 'N']
 let noticeTimer: number | undefined
 
 // 抽卡仪式与动画状态
@@ -340,6 +489,7 @@ async function quickBuyTicket(productId: string): Promise<void> {
 
 onMounted(async () => {
   window.addEventListener('keydown', onKeydown)
+  document.addEventListener('click', onSmeltDocumentClick)
   if (await identity.requireLogin('/titles')) {
     await refresh()
   }
@@ -347,6 +497,7 @@ onMounted(async () => {
 
 onUnmounted(() => {
   window.removeEventListener('keydown', onKeydown)
+  document.removeEventListener('click', onSmeltDocumentClick)
   if (autoSortTimer) clearTimeout(autoSortTimer)
 })
 </script>
@@ -429,6 +580,36 @@ onUnmounted(() => {
             <span class="item-icon">📖</span>
             <span class="item-text">称号图鉴</span>
             <span v-if="activeTab === 'gallery'" class="active-arrow">➔</span>
+          </button>
+          <button
+            type="button"
+            class="title-nav-item"
+            :class="{ active: activeTab === 'rank' }"
+            @click="openRank"
+          >
+            <span class="item-icon">🏆</span>
+            <span class="item-text">称号排行</span>
+            <span v-if="activeTab === 'rank'" class="active-arrow">➔</span>
+          </button>
+          <button
+            type="button"
+            class="title-nav-item"
+            :class="{ active: activeTab === 'smelt' }"
+            @click="activeTab = 'smelt'"
+          >
+            <span class="item-icon">⚗️</span>
+            <span class="item-text">熔炼</span>
+            <span v-if="activeTab === 'smelt'" class="active-arrow">➔</span>
+          </button>
+          <button
+            type="button"
+            class="title-nav-item"
+            :class="{ active: activeTab === 'craft' }"
+            @click="activeTab = 'craft'"
+          >
+            <span class="item-icon">🧩</span>
+            <span class="item-text">合成</span>
+            <span v-if="activeTab === 'craft'" class="active-arrow">➔</span>
           </button>
         </div>
 
@@ -641,6 +822,238 @@ onUnmounted(() => {
               </span>
             </div>
           </div>
+          </div>
+        </div>
+        <!-- TAB 4: 称号排行 -->
+        <div v-else-if="activeTab === 'rank'" class="rank-section">
+          <div class="rank-head">
+            <div>
+              <h2 class="rank-title">称号排行</h2>
+              <p class="rank-subtitle">
+                逐级比较 UR → SSR → SR → R → N：有更高等级的排在前，同一等级先比「称号种类数」，再比「称号总数（含重复）」
+              </p>
+            </div>
+            <button class="btn-secondary" type="button" :disabled="rankLoading" @click="loadRank">
+              {{ rankLoading ? '刷新中…' : '刷新 ⟳' }}
+            </button>
+          </div>
+
+          <div v-if="rankBoard?.me" class="rank-me-card">
+            <span>你的排名</span>
+            <strong>第 {{ rankBoard.me.rank }} 名</strong>
+            <span class="rank-me-meta">
+              <template v-if="rankBoard.me.best_rarity">最高 {{ rankBoard.me.best_rarity }} · </template>
+              共 {{ rankBoard.me.title_kinds }} 种 / {{ rankBoard.me.title_total }} 张
+            </span>
+            <span class="rank-me-total">全站共 {{ rankBoard.total_users }} 人参与</span>
+          </div>
+          <p v-else-if="rankBoard" class="rank-empty-me">你还没有任何称号，抽卡或兑换后即可上榜。</p>
+
+          <div class="rank-table-scroll">
+            <table v-if="rankBoard?.items.length" class="rank-table">
+              <thead>
+                <tr>
+                  <th style="width:64px">名次</th>
+                  <th>用户</th>
+                  <th style="width:90px">最高等级</th>
+                  <th v-for="r in rankRarities" :key="r" class="rank-tier-col">{{ r }}</th>
+                  <th style="text-align:right">称号总数</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr
+                  v-for="row in rankBoard.items"
+                  :key="row.rank"
+                  :class="{ 'is-me': row.username === data?.user?.username }"
+                >
+                  <td>
+                    <span v-if="row.rank === 1">🥇</span>
+                    <span v-else-if="row.rank === 2">🥈</span>
+                    <span v-else-if="row.rank === 3">🥉</span>
+                    <span v-else class="rank-num">{{ row.rank }}</span>
+                  </td>
+                  <td>
+                    <b>@{{ row.username }}</b>
+                    <span v-if="row.username === data?.user?.username" class="rank-me-badge">你</span>
+                  </td>
+                  <td>
+                    <span
+                      v-if="row.best_rarity"
+                      class="rarity-badge"
+                      :style="{ color: rarityMeta[row.best_rarity].color, background: rarityMeta[row.best_rarity].bg }"
+                    >{{ row.best_rarity }}</span>
+                    <span v-else class="text-dim">—</span>
+                  </td>
+                  <td v-for="r in rankRarities" :key="r" class="rank-tier-col">
+                    <template v-if="row.by_rarity[r].kinds">
+                      <b>{{ row.by_rarity[r].kinds }}</b> 种
+                      <span class="rank-tier-total">/ {{ row.by_rarity[r].total }} 张</span>
+                    </template>
+                    <span v-else class="text-dim">—</span>
+                  </td>
+                  <td style="text-align:right"><b>{{ row.title_total }}</b> 张</td>
+                </tr>
+              </tbody>
+            </table>
+            <div v-else class="rank-loading">{{ rankLoading ? '正在加载排行…' : '暂无称号排行数据' }}</div>
+          </div>
+        </div>
+        <!-- TAB 5: 熔炼 —— 用低等级称号熔炼出高一级称号 -->
+        <div v-else-if="activeTab === 'smelt'" class="smelt-panel">
+          <div class="smelt-card">
+            <h2 class="smelt-card-title">选择熔炼方式</h2>
+            <div class="smelt-options">
+              <div class="smelt-field">
+                <span class="smelt-label">材料等级</span>
+                <div class="smelt-seg">
+                  <button
+                    v-for="r in (['N', 'R', 'SR'] as const)"
+                    :key="r"
+                    type="button"
+                    class="smelt-seg-btn"
+                    :class="{ on: smeltInput === r }"
+                    @click="changeSmeltInput(r)"
+                  >
+                    {{ r }} → 产出 {{ SMELT_NEXT[r] }}
+                  </button>
+                </div>
+              </div>
+              <div class="smelt-field">
+                <span class="smelt-label">熔炼模式</span>
+                <div class="smelt-seg">
+                  <button type="button" class="smelt-seg-btn" :class="{ on: smeltMode === 'random' }" @click="smeltMode = 'random'; smeltPick = {}">
+                    随机（{{ SMELT_COST[smeltInput].random }} 张）
+                  </button>
+                  <button type="button" class="smelt-seg-btn" :class="{ on: smeltMode === 'target' }" @click="smeltMode = 'target'; smeltPick = {}">
+                    定向（{{ SMELT_COST[smeltInput].target }} 张）
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            <div v-if="smeltMode === 'target'" class="smelt-field" style="margin-top: 16px">
+              <span class="smelt-label">定向目标（{{ SMELT_NEXT[smeltInput] }}）</span>
+              <div ref="smeltDropdownRef" class="smelt-dropdown" :class="{ open: smeltTargetOpen }">
+                <button
+                  type="button"
+                  class="smelt-dropdown-trigger"
+                  :aria-expanded="smeltTargetOpen"
+                  :disabled="!smeltTargets.length"
+                  @click="smeltTargetOpen = !smeltTargetOpen"
+                >
+                  <span v-if="selectedSmeltTarget" class="smelt-dropdown-value">
+                    {{ selectedSmeltTarget.name }}
+                  </span>
+                  <span v-else class="smelt-dropdown-placeholder">
+                    {{ smeltTargets.length ? '请选择想要的称号' : `暂无可作目标的 ${SMELT_NEXT[smeltInput]} 称号` }}
+                  </span>
+                  <span class="smelt-dropdown-caret" :class="{ up: smeltTargetOpen }">▾</span>
+                </button>
+                <div v-if="smeltTargetOpen" class="smelt-dropdown-menu" role="listbox">
+                  <button
+                    v-for="t in smeltTargets"
+                    :key="t.id"
+                    type="button"
+                    class="smelt-dropdown-option"
+                    :class="{ selected: String(t.id) === smeltTargetId }"
+                    role="option"
+                    :aria-selected="String(t.id) === smeltTargetId"
+                    @click="chooseSmeltTarget(t.id)"
+                  >
+                    <span class="rarity-badge" :style="{ color: rarityMeta[t.rarity].color, background: rarityMeta[t.rarity].bg }">{{ t.rarity }}</span>
+                    <span class="smelt-dropdown-option-name">{{ t.name }}</span>
+                    <span v-if="t.owned" class="smelt-dropdown-option-tag">已拥有</span>
+                  </button>
+                </div>
+              </div>
+              <p class="smelt-hint">定向熔炼消耗更多材料，但必定得到所选称号。</p>
+            </div>
+          </div>
+
+          <div class="smelt-card">
+            <div class="smelt-card-head">
+              <h2 class="smelt-card-title">选择材料（需要 {{ smeltNeed }} 张 {{ smeltInput }}）</h2>
+              <div class="smelt-pick-actions">
+                <span class="smelt-pick-count">已选 {{ smeltPickedCount }} / {{ smeltNeed }}</span>
+                <button class="btn-secondary btn-sm" type="button" :disabled="busy" @click="quickFillSmelt">自动补满</button>
+                <button class="btn-secondary btn-sm" type="button" :disabled="busy || !smeltPickedCount" @click="smeltPick = {}">清空</button>
+              </div>
+            </div>
+
+            <p v-if="!smeltMaterials.length" class="smelt-empty">
+              你没有可熔炼的 {{ smeltInput }} 称号，去抽卡或换个等级试试。
+            </p>
+            <div v-else class="smelt-material-list">
+              <div
+                v-for="item in smeltMaterials"
+                :key="item.id"
+                class="smelt-material-item"
+                :class="{ picked: (smeltPick[item.id] ?? 0) > 0 }"
+              >
+                <div class="smelt-material-info">
+                  <span class="rarity-badge" :style="{ color: rarityMeta[item.rarity].color, background: rarityMeta[item.rarity].bg }">{{ item.rarity }}</span>
+                  <span class="smelt-material-name">{{ item.name }}</span>
+                  <span class="smelt-material-copies">拥有 {{ item.copies }} 张<template v-if="data?.equipped_title_id === item.id">（装备中，至少留 1）</template></span>
+                </div>
+                <div class="smelt-qty">
+                  <button type="button" class="stepper-btn" :disabled="busy || !(smeltPick[item.id] ?? 0)" @click="setSmeltPick(item, (smeltPick[item.id] ?? 0) - 1)">-</button>
+                  <input
+                    class="smelt-qty-input"
+                    type="number"
+                    min="0"
+                    :max="smeltMaxPick(item)"
+                    :value="smeltPick[item.id] ?? 0"
+                    :disabled="busy || smeltMaxPick(item) === 0"
+                    @input="setSmeltPick(item, Number(($event.target as HTMLInputElement).value))"
+                  >
+                  <button type="button" class="stepper-btn" :disabled="busy || (smeltPick[item.id] ?? 0) >= smeltMaxPick(item)" @click="setSmeltPick(item, (smeltPick[item.id] ?? 0) + 1)">+</button>
+                </div>
+              </div>
+            </div>
+
+            <div class="smelt-submit-row">
+              <span class="smelt-preview">消耗 {{ smeltPickedCount }} 张 {{ smeltInput }} → 获得 1 张 {{ SMELT_NEXT[smeltInput] }}</span>
+              <button class="btn-primary" type="button" :disabled="busy || !smeltCanSubmit" @click="submitSmelt">
+                {{ busy ? '熔炼中…' : '确认熔炼' }}
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <!-- TAB 6: 合成 —— 集齐 SSR 配方合成 UR -->
+        <div v-else-if="activeTab === 'craft'" class="craft-panel">
+          <p v-if="!craftRecipes.length" class="craft-empty">暂无 UR 合成配方，管理员配置后即可在此合成。</p>
+          <div v-else class="craft-grid">
+            <div
+              v-for="recipe in craftRecipes"
+              :key="recipe.id"
+              class="craft-card"
+              :class="{ owned: recipe.owned, ready: recipe.ready }"
+            >
+              <div class="craft-output">
+                <div class="craft-output-badge"><span class="craft-output-icon">{{ recipe.owned ? '🏅' : '👑' }}</span></div>
+                <div>
+                  <span class="rarity-badge" :style="{ color: rarityMeta.UR.color, background: rarityMeta.UR.bg }">UR · 至尊</span>
+                  <h3 class="craft-output-name">{{ recipe.output?.name ?? '未命名 UR' }}</h3>
+                  <p class="craft-output-desc">{{ recipe.output?.description || '集齐下列 SSR 称号即可合成' }}</p>
+                </div>
+              </div>
+              <div class="craft-materials">
+                <div v-for="m in recipe.materials" :key="m.code" class="craft-material" :class="{ ok: m.enough, missing: !m.enough }">
+                  <span class="craft-material-name">{{ m.title?.name ?? m.code }}</span>
+                  <span class="craft-material-count" :class="{ 'is-missing': !m.enough }">我的 {{ m.have }} / 需要 {{ m.need }}</span>
+                  <span v-if="!m.enough" class="craft-material-tip">缺 {{ m.need - m.have }}</span>
+                </div>
+              </div>
+              <div class="craft-footer">
+                <span v-if="recipe.owned" class="craft-status owned">✓ 已拥有</span>
+                <span v-else-if="recipe.ready" class="craft-status ready">材料齐备，可合成</span>
+                <span v-else class="craft-status missing">材料不足</span>
+                <button class="btn-primary" type="button" :disabled="busy || recipe.owned || !recipe.ready" @click="submitCraft(recipe)">
+                  {{ recipe.owned ? '已拥有' : '合成 UR' }}
+                </button>
+              </div>
+            </div>
           </div>
         </div>
       </div>
@@ -2119,4 +2532,333 @@ onUnmounted(() => {
     gap: 12px;
   }
 }
+
+/* 称号排行 */
+.rank-section {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.rank-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+
+.rank-title {
+  margin: 0;
+  font-size: 20px;
+  font-weight: 800;
+}
+
+.rank-subtitle {
+  margin: 4px 0 0;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--text-muted);
+}
+
+.rank-me-card {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 12px 16px;
+  border: 1px solid var(--primary-border);
+  border-radius: var(--radius);
+  background: var(--primary-light);
+  font-size: 13px;
+  color: var(--text-muted);
+}
+
+.rank-me-card strong {
+  font-size: 18px;
+  color: var(--primary);
+}
+
+.rank-me-meta { font-size: 12px; }
+
+.rank-me-total {
+  margin-left: auto;
+  font-size: 12px;
+  color: var(--text-dim);
+}
+
+.rank-empty-me {
+  margin: 0;
+  padding: 12px 16px;
+  font-size: 13px;
+  color: var(--text-muted);
+  background: var(--bg-subtle);
+  border-radius: var(--radius);
+}
+
+.rank-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+}
+
+.rank-table th {
+  padding: 10px 12px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-muted);
+  text-align: left;
+  white-space: nowrap;
+}
+
+.rank-table td {
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--border-light);
+  white-space: nowrap;
+}
+
+.rank-table tbody tr:hover { background: var(--bg-subtle); }
+.rank-table tbody tr.is-me { background: var(--primary-light); }
+
+.rank-tier-col { text-align: left; }
+.rank-tier-total { font-size: 11px; color: var(--text-dim); }
+
+.rank-num {
+  display: inline-flex;
+  min-width: 22px;
+  justify-content: center;
+  font-weight: 700;
+  color: var(--text-muted);
+}
+
+.rank-me-badge {
+  margin-left: 6px;
+  padding: 0 6px;
+  border-radius: var(--radius-pill);
+  background: var(--primary);
+  color: #fff;
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.rank-loading {
+  padding: 40px 16px;
+  text-align: center;
+  font-size: 13px;
+  color: var(--text-dim);
+}
+
+/* 称号排行表格：固定高度、内部滚动、表头吸顶（与「我的称号 / 图鉴」一致） */
+.rank-table-scroll {
+  min-height: 260px;
+  max-height: min(56vh, 620px);
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding-right: 6px;
+  border: 1px solid var(--border-light);
+  border-radius: var(--radius);
+  scrollbar-width: thin;
+  scrollbar-color: var(--border) transparent;
+}
+
+.rank-table-scroll::-webkit-scrollbar { width: 8px; height: 8px; }
+.rank-table-scroll::-webkit-scrollbar-thumb {
+  border-radius: 9999px;
+  background: var(--border);
+}
+.rank-table-scroll::-webkit-scrollbar-thumb:hover { background: var(--text-dim); }
+
+.rank-table-scroll thead th {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  background: var(--bg-card);
+  box-shadow: 0 1px 0 var(--border);
+}
+
+/* ── 熔炼 ── */
+.smelt-panel { display: flex; flex-direction: column; gap: 18px; }
+.smelt-card {
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 20px 22px;
+  box-shadow: var(--shadow-sm);
+}
+.smelt-card-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.smelt-card-title { margin: 0 0 14px; font-size: 16px; font-weight: 700; }
+.smelt-card-head .smelt-card-title { margin: 0; }
+.smelt-options { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 16px; }
+.smelt-field { display: flex; flex-direction: column; gap: 8px; }
+.smelt-label { font-size: 12px; font-weight: 600; color: var(--text-muted); }
+.smelt-seg { display: flex; gap: 6px; flex-wrap: wrap; }
+.smelt-seg-btn {
+  padding: 7px 14px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-pill);
+  background: var(--bg-card);
+  color: var(--text-muted);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+.smelt-seg-btn:hover:not(:disabled) { border-color: var(--primary-border); color: var(--primary); }
+.smelt-seg-btn.on { background: var(--primary); border-color: var(--primary); color: #fff; }
+.smelt-dropdown { position: relative; max-width: 360px; }
+.smelt-dropdown-trigger {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+  padding: 9px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--bg-card-subtle);
+  color: var(--text-main);
+  font: inherit;
+  font-size: 14px;
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+.smelt-dropdown-trigger:hover:not(:disabled) { border-color: var(--primary-border); }
+.smelt-dropdown.open .smelt-dropdown-trigger { border-color: var(--primary); background: var(--bg-card); box-shadow: 0 0 0 3px var(--primary-light); }
+.smelt-dropdown-trigger:disabled { opacity: 0.6; cursor: not-allowed; }
+.smelt-dropdown-value { font-weight: 600; }
+.smelt-dropdown-placeholder { color: var(--text-dim); }
+.smelt-dropdown-caret { color: var(--text-dim); font-size: 12px; transition: transform 0.15s ease; }
+.smelt-dropdown-caret.up { transform: rotate(180deg); }
+.smelt-dropdown-menu {
+  position: absolute;
+  z-index: 30;
+  top: calc(100% + 6px);
+  left: 0;
+  right: 0;
+  max-height: 260px;
+  overflow-y: auto;
+  padding: 6px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--bg-card);
+  box-shadow: var(--shadow-hover);
+  scrollbar-width: thin;
+}
+.smelt-dropdown-option {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 8px 10px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-main);
+  font: inherit;
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+  transition: background 0.12s ease;
+}
+.smelt-dropdown-option:hover { background: var(--bg-subtle); }
+.smelt-dropdown-option.selected { background: var(--primary-light); }
+.smelt-dropdown-option-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.smelt-dropdown-option-tag { font-size: 11px; color: var(--text-dim); white-space: nowrap; }
+.smelt-hint { margin: 0; font-size: 12px; color: var(--text-dim); }
+.smelt-pick-actions { display: flex; align-items: center; gap: 8px; }
+.smelt-pick-count { font-size: 12px; font-weight: 700; color: var(--primary); }
+.smelt-empty { padding: 24px; text-align: center; color: var(--text-dim); font-size: 13px; }
+.smelt-material-list { display: flex; flex-direction: column; gap: 8px; margin-top: 12px; max-height: 340px; overflow-y: auto; scrollbar-width: thin; }
+.smelt-material-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg-card-subtle);
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+.smelt-material-item.picked { border-color: var(--primary); background: var(--primary-light); }
+.smelt-material-info { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.smelt-material-name { font-weight: 600; font-size: 13px; color: var(--text-main); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.smelt-material-copies { font-size: 12px; color: var(--text-dim); white-space: nowrap; }
+.smelt-qty { display: flex; align-items: center; gap: 4px; flex: none; }
+.smelt-qty-input {
+  width: 48px;
+  padding: 4px 6px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-xs);
+  background: var(--bg-card);
+  color: var(--text-main);
+  font: inherit;
+  font-size: 13px;
+  text-align: center;
+}
+.smelt-submit-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-top: 16px;
+  padding-top: 16px;
+  border-top: 1px solid var(--border-light);
+}
+.smelt-preview { font-size: 13px; color: var(--text-muted); }
+
+/* ── 合成 ── */
+.craft-panel { display: flex; flex-direction: column; gap: 16px; }
+.craft-empty { padding: 32px; text-align: center; color: var(--text-dim); font-size: 13px; }
+.craft-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 16px; }
+.craft-card {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 18px 20px;
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow-sm);
+  transition: border-color 0.15s ease;
+}
+.craft-card.ready { border-color: var(--primary-border); }
+.craft-card.owned { opacity: 0.75; }
+.craft-output { display: flex; gap: 12px; align-items: flex-start; }
+.craft-output-badge {
+  flex: none;
+  width: 52px;
+  height: 52px;
+  border-radius: var(--radius-sm);
+  display: grid;
+  place-items: center;
+  background: var(--primary-light);
+  border: 1px solid var(--primary-border);
+}
+.craft-output-icon { font-size: 26px; }
+.craft-output-name { margin: 6px 0 2px; font-size: 15px; font-weight: 800; color: var(--text-main); }
+.craft-output-desc { margin: 0; font-size: 12px; color: var(--text-muted); line-height: 1.5; }
+.craft-materials { display: flex; flex-direction: column; gap: 6px; }
+.craft-material {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-card-subtle);
+  font-size: 12px;
+}
+.craft-material-name { flex: 1; min-width: 0; font-weight: 600; color: var(--text-main); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.craft-material-count { color: var(--text-dim); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.craft-material-count.is-missing { color: #dc2626; font-weight: 600; }
+.craft-material-tip { font-size: 11px; color: #dc2626; white-space: nowrap; }
+.craft-footer { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: auto; }
+.craft-status { font-size: 12px; font-weight: 600; }
+.craft-status.owned { color: var(--text-dim); }
+.craft-status.ready { color: var(--primary); }
+.craft-status.missing { color: var(--text-dim); }
+
 </style>

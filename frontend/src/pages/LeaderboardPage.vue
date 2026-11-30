@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
-import { status as getStatus, practice as practiceApi, leaderboard as leaderboardApi, type PracticeData, type StatusData, type StreakBoardData } from '../api'
+import { status as getStatus, practice as practiceApi, leaderboard as leaderboardApi, titles as titlesApi, type PracticeData, type StatusData, type StreakBoardData, type TitleLeaderboardData } from '../api'
 import ScrollTable from '../components/ScrollTable.vue'
 import { useBodyAttributes } from '../composables/useBodyAttributes'
 import { useIdentity } from '../composables/useIdentity'
@@ -11,7 +11,32 @@ const statusData = ref<StatusData | null>(null)
 const practiceData = ref<PracticeData | null>(null)
 const streakData = ref<StreakBoardData | null>(null)
 const loading = ref(false)
-const activeTab = ref<'today' | 'streak' | 'total'>('today')
+const activeTab = ref<'today' | 'streak' | 'total' | 'titles'>('today')
+const titleBoard = ref<TitleLeaderboardData | null>(null)
+const titleLoading = ref(false)
+const titleRarities = ['UR', 'SSR', 'SR', 'R', 'N'] as const
+const rarityStyle: Record<string, { color: string; bg: string }> = {
+  UR: { color: '#b45309', bg: '#fef3c7' },
+  SSR: { color: '#7c3aed', bg: '#ede9fe' },
+  SR: { color: '#2563eb', bg: '#dbeafe' },
+  R: { color: '#059669', bg: '#d1fae5' },
+  N: { color: '#6b7280', bg: '#f3f4f6' },
+}
+
+async function loadTitles(): Promise<void> {
+  if (titleLoading.value) return
+  titleLoading.value = true
+  try {
+    titleBoard.value = await titlesApi.leaderboard()
+  } finally {
+    titleLoading.value = false
+  }
+}
+
+function selectTab(tab: 'today' | 'streak' | 'total' | 'titles'): void {
+  activeTab.value = tab
+  if (tab === 'titles' && !titleBoard.value) void loadTitles()
+}
 
 async function loadData(): Promise<void> {
   loading.value = true
@@ -89,9 +114,17 @@ onMounted(() => {
           type="button"
           class="lb-tab-pill"
           :class="{ active: activeTab === 'total' }"
-          @click="activeTab = 'total'"
+          @click="selectTab('total')"
         >
           总练习榜
+        </button>
+        <button
+          type="button"
+          class="lb-tab-pill"
+          :class="{ active: activeTab === 'titles' }"
+          @click="selectTab('titles')"
+        >
+          称号排行榜
         </button>
       </div>
     </header>
@@ -198,6 +231,63 @@ onMounted(() => {
                 <td style="text-align:right" :class="item.done_today ? 'reward-pts' : 'text-dim'">
                   {{ item.done_today ? '今日已打卡' : '今日待打卡' }}
                 </td>
+              </tr>
+            </tbody>
+          </table>
+
+          <!-- 称号排行榜 -->
+          <table v-else-if="activeTab === 'titles'" class="lb-table lb-titles-table">
+            <thead>
+              <tr>
+                <th style="width:64px">排名</th>
+                <th>用户</th>
+                <th style="width:80px">最高</th>
+                <th v-for="r in titleRarities" :key="r">{{ r }}</th>
+                <th style="text-align:right">总数</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-if="!titleBoard?.items.length">
+                <td colspan="9" class="table-empty">{{ titleLoading ? '正在加载称号排行…' : '暂无称号排行数据' }}</td>
+              </tr>
+              <tr
+                v-for="row in titleBoard?.items ?? []"
+                :key="row.rank"
+                :class="{
+                  'top-1': row.rank === 1,
+                  'top-2': row.rank === 2,
+                  'top-3': row.rank === 3,
+                  'is-me': row.username === myName
+                }"
+              >
+                <td>
+                  <span v-if="row.rank === 1" class="rank-medal">🥇</span>
+                  <span v-else-if="row.rank === 2" class="rank-medal">🥈</span>
+                  <span v-else-if="row.rank === 3" class="rank-medal">🥉</span>
+                  <span v-else class="rank-num">{{ row.rank }}</span>
+                </td>
+                <td>
+                  <div class="user-cell">
+                    <div class="user-avatar-sm">{{ row.username.slice(0, 1).toUpperCase() }}</div>
+                    <span class="user-name">@{{ row.username }}</span>
+                    <span v-if="row.username === myName" class="me-badge">你</span>
+                  </div>
+                </td>
+                <td>
+                  <span
+                    v-if="row.best_rarity"
+                    class="tier-badge"
+                    :style="rarityStyle[row.best_rarity ?? 'N'] ?? rarityStyle.N"
+                  >{{ row.best_rarity }}</span>
+                  <span v-else class="text-dim">—</span>
+                </td>
+                <td v-for="r in titleRarities" :key="r" class="text-dim" style="font-size:12px;white-space:nowrap">
+                  <template v-if="row.by_rarity[r].kinds">
+                    <b style="color:var(--text-main)">{{ row.by_rarity[r].kinds }}</b>种/{{ row.by_rarity[r].total }}张
+                  </template>
+                  <template v-else>—</template>
+                </td>
+                <td style="text-align:right"><span class="reward-pts">{{ row.title_total }}</span></td>
               </tr>
             </tbody>
           </table>
@@ -588,5 +678,18 @@ onMounted(() => {
   .lb-content-grid {
     grid-template-columns: 1fr;
   }
+}
+
+.tier-badge {
+  display: inline-block;
+  padding: 1px 8px;
+  border-radius: var(--radius-pill);
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.lb-titles-table th,
+.lb-titles-table td {
+  white-space: nowrap;
 }
 </style>

@@ -527,6 +527,70 @@ async def history(user_id: str) -> dict:
     return {"draws": draws, "crafts": crafts}
 
 
+# ── 称号排行榜 ────────────────────────────────────────────────────────────────
+# 排序：逐级比较 UR → SSR → SR → R → N；同一等级先比「去重种类数」，再比「总数（含重复）」。
+# 有更高等级的永远排在前面（没有 UR 的一定排在所有有 UR 的后面）。
+
+BEST_RARITY = ("UR", "SSR", "SR", "R", "N")
+
+
+def _rank_key(row: dict) -> tuple:
+    """降序键：先按等级从高到低逐级比较，同一等级先比种类数、再比副本总数。"""
+    key: list[int] = []
+    for rarity in BEST_RARITY:
+        key.append(-row["by_rarity"].get(rarity, {}).get("kinds", 0))
+        key.append(-row["by_rarity"].get(rarity, {}).get("total", 0))
+    return tuple(key)
+
+
+def _best_rarity(by_rarity: dict) -> str | None:
+    return next((r for r in BEST_RARITY if by_rarity.get(r, {}).get("kinds")), None)
+
+
+async def title_leaderboard(user: dict | None, limit: int = 100) -> dict:
+    """当前所有用户的称号排名（拥有任意称号的用户参与排名）。"""
+    rows = await fetch(
+        "SELECT ut.user_id, d.rarity, COUNT(*) AS kinds, SUM(ut.copies) AS total "
+        "FROM user_titles ut JOIN title_defs d ON d.id = ut.title_id "
+        "GROUP BY ut.user_id, d.rarity")
+    names = {row["user_id"]: row["username"] for row in await fetch("SELECT user_id, username FROM points_wallets")}
+    missing = [uid for uid in {r["user_id"] for r in rows} if uid not in names]
+    if missing:  # 钱包里没有的（极少见）回退到最近一次获得称号时记录的用户名
+        for row in await fetch(
+                "SELECT DISTINCT ON (user_id) user_id, username FROM user_titles "
+                "WHERE user_id = ANY($1::text[]) ORDER BY user_id, last_obtained_at DESC", missing):
+            names[row["user_id"]] = row["username"]
+
+    stats: dict[str, dict] = {}
+    for row in rows:
+        item = stats.setdefault(row["user_id"], {"by_rarity": {}, "title_kinds": 0, "title_total": 0})
+        kinds, total = int(row["kinds"]), int(row["total"])
+        item["by_rarity"][row["rarity"]] = {"kinds": kinds, "total": total}
+        item["title_kinds"] += kinds
+        item["title_total"] += total
+
+    ordered = sorted(stats.items(), key=lambda kv: (_rank_key(kv[1]), kv[0]))
+    me = user["id"] if user else None
+    items, my_rank = [], None
+    for position, (user_id, item) in enumerate(ordered, start=1):
+        if user_id == me:
+            my_rank = position
+        if position > limit:
+            continue
+        best = _best_rarity(item["by_rarity"])
+        items.append({
+            "rank": position, "username": names.get(user_id, "未知用户"), "user_id": user_id,
+            "best_rarity": best, "title_kinds": item["title_kinds"], "title_total": item["title_total"],
+            "by_rarity": {r: item["by_rarity"].get(r, {"kinds": 0, "total": 0}) for r in BEST_RARITY},
+        })
+    mine = None
+    if my_rank is not None:
+        user_id, item = next(kv for kv in ordered if kv[0] == me)
+        mine = {"rank": my_rank, "best_rarity": _best_rarity(item["by_rarity"]),
+                "title_kinds": item["title_kinds"], "title_total": item["title_total"]}
+    return {"total_users": len(ordered), "limit": limit, "items": items, "me": mine}
+
+
 # ── 管理 ──────────────────────────────────────────────────────────────────────
 
 async def admin_list() -> dict:
