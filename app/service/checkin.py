@@ -374,8 +374,6 @@ async def complete_session(user: dict | None, visitor: str, body: dict) -> dict:
                               "unclaimed" if amount > 0 else "none", row["flow_id"])
             entry = await _entry(today, user["id"])
             ranks = await _effective_ranks(today)
-            if entry and not pending:
-                await titles.grant_checkin_tickets(user["id"], ranks.get(user["id"]) or int(entry["rank"]), today, now)
             if entry and streak_days is None:
                 streak_days = await _workday_streak(user["id"], today)
         return {"session": practice.view(row, now), "entry": _ranked(entry_view(entry, streak_days), ranks) if entry else None}
@@ -395,6 +393,10 @@ async def claim(user: dict) -> dict:
             await execute("UPDATE entries SET reward_status='credited',claimed_at=$1 WHERE day=$2 AND user_id=$3",
                           now, today, user["id"])
             row = await _entry(today, user["id"])
+        # 抽卡券在「领取」时发放（幂等 reference=checkin:{day}），不再在打卡完成时预发；即使积分档位为 0 也按送券档位发放。
+        if row["reward_status"] in ("unclaimed", "credited", "none"):
+            ranks = await _effective_ranks(today)
+            await titles.grant_checkin_tickets(user["id"], ranks.get(user["id"]) or int(row["rank"]), today, now)
         streak_days = await _workday_streak(user["id"], today)
         return {"entry": entry_view(row, streak_days), "wallet": await credits.wallet_view(user["id"]),
                 "quota": await catalog.quota_view(today)}

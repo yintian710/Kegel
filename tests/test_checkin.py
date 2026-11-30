@@ -376,11 +376,14 @@ async def test_checkin_ticket_reward_tiers_validate_and_grant(client):
     # 用一个全新用户完成打卡，避免与其它用例共享顺序状态
     entry = await complete(client, 900)
     assert entry["rank"] >= 1
-    status = (await client.request("/api/status", user=900))[1]
     expected = 2 if entry["rank"] <= 3 else (1 if entry["rank"] <= 5 else 0)
-    assert status["tickets"]["single"] == expected
-    # 幂等：重复完成不会重复发券
-    await complete(client, 900)
+    # 完成打卡本身不再预发券，领取前后券数不变
+    assert (await client.request("/api/status", user=900))[1]["tickets"]["single"] == 0
+    # 点击领取后积分与券一起到账
+    await client.request("/api/claim", {}, user=900)
+    assert (await client.request("/api/status", user=900))[1]["tickets"]["single"] == expected
+    # 幂等：重复领取不会重复发券
+    await client.request("/api/claim", {}, user=900)
     assert (await client.request("/api/status", user=900))[1]["tickets"]["single"] == expected
     # 未登录访客无 tickets（返回 0）
     assert (await client.request("/api/status"))[1]["tickets"] == {"single": 0, "ten": 0, "hundred": 0}
