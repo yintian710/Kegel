@@ -72,4 +72,24 @@ router.afterEach((to) => {
   applyDocumentPreferences(String(to.meta.title ?? ''), String(to.meta.description ?? ''))
 })
 
+// 预取所有页面组件 chunk：应用空闲后把所有懒加载页面在后台下载好，
+// 这样点导航切换时无需再等 chunk 下载（跨国网络下尤其明显），可秒切。
+const prefetched = new Set<string>()
+export function prefetchRouteComponents(): void {
+  for (const record of router.getRoutes()) {
+    const component = record.components?.default as unknown
+    if (typeof component !== 'function' || prefetched.has(record.path)) continue
+    prefetched.add(record.path)
+    try {
+      // 懒加载组件是返回 Promise 的 import 函数，调用即触发 chunk 下载。
+      const result = (component as () => unknown)()
+      if (result && typeof (result as Promise<unknown>).then === 'function') {
+        (result as Promise<unknown>).catch(() => prefetched.delete(record.path))
+      }
+    } catch {
+      prefetched.delete(record.path)
+    }
+  }
+}
+
 export default router

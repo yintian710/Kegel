@@ -5,6 +5,7 @@ import { applyTheme, ft, preferenceQuery, preferences, triggerHaptic, updatePref
 import { useIdentity } from '../composables/useIdentity'
 
 const route = useRoute()
+const router = useRouter()
 const { user, wallet, streakDays, oauthReady, loaded, loading, refresh } = useIdentity()
 const loadFailed = ref(false)
 const userMenuOpen = ref(false)
@@ -19,6 +20,23 @@ const pages = [
 ] as const
 
 const carriedQuery = computed(() => preferenceQuery())
+
+// 悬停/聚焦导航项时预取该页面的 chunk，点击时可秒切。
+const prefetching = new Set<string>()
+function prefetchPath(path: string): void {
+  const record = router.getRoutes().find((r) => r.path === path)
+  const component = record?.components?.default as unknown
+  if (typeof component !== 'function' || prefetching.has(path)) return
+  prefetching.add(path)
+  try {
+    const result = (component as () => unknown)()
+    if (result && typeof (result as Promise<unknown>).then === 'function') {
+      (result as Promise<unknown>).catch(() => prefetching.delete(path))
+    }
+  } catch {
+    prefetching.delete(path)
+  }
+}
 
 function toggleUserMenu(): void {
   userMenuOpen.value = !userMenuOpen.value
@@ -112,6 +130,8 @@ onBeforeUnmount(() => {
           :class="{ active: route.path === page.path }"
           :aria-current="route.path === page.path ? 'page' : undefined"
           :to="{ path: page.path, query: carriedQuery }"
+          @mouseenter="prefetchPath(page.path)"
+          @focus="prefetchPath(page.path)"
         >
           <span class="nav-icon">{{ page.icon }}</span>
           <span class="nav-label">{{ ft(page.label) }}</span>
