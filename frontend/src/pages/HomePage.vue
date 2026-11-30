@@ -128,10 +128,17 @@ const breathingStateHint = computed(() => {
   return `${repetitions.value} 次完成，正在确认记录…`
 })
 
+function formatClock(totalSeconds: number): string {
+  const s = Math.max(0, Math.round(totalSeconds))
+  const mm = Math.floor(s / 60)
+  const ss = s % 60
+  return `${mm < 10 ? '0' : ''}${mm}:${ss < 10 ? '0' : ''}${ss}`
+}
+
 const countdownFormatted = computed(() => {
-  if (!activeSession.value || remaining.value <= 0) return '00:08'
-  const s = remaining.value
-  return `00:${s < 10 ? '0' : ''}${s}`
+  // 未开始/未在倒计时时，展示当前设置的单次时长（后台「每次最短秒数」），而非固定 8 秒。
+  if (!activeSession.value || remaining.value <= 0) return formatClock(totalStepDuration.value)
+  return formatClock(remaining.value)
 })
 
 const rewardRules = computed(() => {
