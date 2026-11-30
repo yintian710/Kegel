@@ -320,10 +320,17 @@ async function quickBuyTicket(productId: string): Promise<void> {
   if (busy.value) return
   busy.value = true
   try {
-    await titlesApi.buyTicket({ product_id: productId, request_id: newRequestId() })
+    const result = await titlesApi.buyTicket({ product_id: productId, request_id: newRequestId() })
     notify('🎟️ 购买抽卡券成功！已存入背包。')
     playFeedbackSound('complete')
-    await refresh()
+    // 用接口返回的券数与钱包本地更新，省去额外拉取整页 /api/titles 的一次网络往返。
+    if (data.value) {
+      data.value.tickets = result.tickets
+      if (result.wallet) {
+        data.value.wallet = result.wallet
+        identity.setWallet(result.wallet)
+      }
+    }
   } catch (error) {
     notify(`购买失败：${messageOf(error)}`)
   } finally {

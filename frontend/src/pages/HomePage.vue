@@ -46,7 +46,7 @@ const completed = computed(() => {
 const remaining = computed(() => activeSession.value ? Math.max(0, Math.ceil((readyAt.value - now.value) / 1000)) : 0)
 
 const totalStepDuration = computed(() => {
-  return Number(activeSession.value?.interval_seconds ?? activeSession.value?.min_seconds ?? statusData.value?.min_step_seconds) || 8
+  return Number(activeSession.value?.interval_seconds ?? activeSession.value?.min_seconds ?? statusData.value?.min_step_seconds) || 5
 })
 
 // 连续平滑进度 (0 -> 1)
@@ -136,7 +136,7 @@ function formatClock(totalSeconds: number): string {
 }
 
 const countdownFormatted = computed(() => {
-  // 未开始/未在倒计时时，展示当前设置的单次时长（后台「每次最短秒数」），而非固定 8 秒。
+  // 未开始/未在倒计时时，展示当前设置的单次时长（后台「每次最短秒数」），而非固定 8 秒；无配置时默认 5 秒。
   if (!activeSession.value || remaining.value <= 0) return formatClock(totalStepDuration.value)
   return formatClock(remaining.value)
 })

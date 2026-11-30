@@ -14,7 +14,7 @@ from app.utils import timeutil
 from app.utils.exceptions import APIError
 
 DEFAULT_SETTINGS: dict[str, Any] = {
-    "deadline": "22:00", "min_step_seconds": 8,
+    "deadline": "22:00", "min_step_seconds": 5,
     "reward_tiers": [{"through": 10, "amount": 1000},
                      {"through": 20, "amount": 500},
                      {"through": 50, "amount": 100}],

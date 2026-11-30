@@ -15,7 +15,7 @@ const emit = defineEmits<{
 }>()
 
 // ── 基础参数 ──
-const base = reactive<BaseSettings>({ deadline: '', min_step_seconds: 8, condition_url: '' })
+const base = reactive<BaseSettings>({ deadline: '', min_step_seconds: 5, condition_url: '' })
 const baseDirty = computed(() =>
   base.deadline !== props.settings.deadline
   || base.min_step_seconds !== props.settings.min_step_seconds

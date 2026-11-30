@@ -155,11 +155,24 @@ async function purchase(): Promise<void> {
       sessionStorage.setItem(requestKey, requestId)
     }
     if (ticketProduct) {
-      await titlesApi.buyTicket({ product_id: product.id, request_id: requestId })
+      const result = await titlesApi.buyTicket({ product_id: product.id, request_id: requestId })
       sessionStorage.removeItem(requestKey)
       purchaseDialog.value?.close()
       notify(`🎟️ 兑换成功！已获得 ${product.name}（${product.draw_count ?? 0} 抽），可前往「称号」页抽卡`)
-      await refresh()
+      // 用接口返回的数据本地更新，省去额外拉取整页 /api/shop 的一次网络往返。
+      if (data.value && result.wallet) {
+        data.value.wallet = result.wallet
+        identity.setWallet(result.wallet)
+        const entry = {
+          id: result.order.order_no,
+          kind: 'ticket_purchase',
+          reference: result.order.order_no,
+          delta: -result.order.points_cost,
+          balance_after: result.wallet.balance,
+          created_at: new Date().toISOString(),
+        }
+        data.value.ledger = [entry, ...(data.value.ledger || [])]
+      }
       return
     }
     const result = await shop.purchase({ product_id: product.id, request_id: requestId })
