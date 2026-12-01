@@ -1,12 +1,13 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
-import { bets as betsApi, type BetItem, type BetsData } from '../api'
+import { bets as betsApi, type BetItem, type BetBoardData, type BetsData } from '../api'
 import { useBodyAttributes } from '../composables/useBodyAttributes'
 import { useIdentity } from '../composables/useIdentity'
 
 useBodyAttributes({})
 const identity = useIdentity()
 const data = ref<BetsData | null>(null)
+const boardData = ref<BetBoardData | null>(null)
 const loading = ref(false)
 const busy = ref(false)
 const notice = ref('')
@@ -64,7 +65,12 @@ const projectPayout = computed(() => {
 async function refresh(): Promise<void> {
   loading.value = true
   try {
-    data.value = await betsApi.get()
+    const [main, board] = await Promise.all([
+      betsApi.get(),
+      betsApi.board().catch(() => null),
+    ])
+    data.value = main
+    boardData.value = board
     const firstTier = tiers.value[0]
     if (selectedDays.value == null && firstTier) selectedDays.value = firstTier.days
   } finally {
@@ -272,7 +278,7 @@ onBeforeUnmount(() => {
             </div>
 
             <button class="bet-btn bet-btn-primary bet-btn-lg" :disabled="busy || loading" @click="openBet">
-              押注开赌
+              押注开提
             </button>
           </section>
 
@@ -295,11 +301,32 @@ onBeforeUnmount(() => {
               </div>
             </div>
           </section>
+
+          <!-- 线上赌局：所有人进行中的赌局与进度 -->
+          <section class="bet-section">
+            <h2 class="bet-section-title">🌐 线上赌局
+              <span class="bet-board-count">{{ boardData?.total ?? 0 }} 局进行中</span>
+            </h2>
+            <div v-if="!boardData?.items?.length" class="bet-empty">当前还没有人在挑战，快来当第一个吧。</div>
+            <div v-else class="bet-board">
+              <div v-for="(b, idx) in boardData.items" :key="b.id" class="bet-board-row">
+                <span class="bet-board-rank">{{ idx + 1 }}</span>
+                <div class="bet-board-main">
+                  <div class="bet-board-top">
+                    <span class="bet-board-name">{{ b.username }}</span>
+                    <span class="bet-board-meta">{{ multiplierLabel(b.multiplier_bp) }} · 本金 {{ b.stake }}</span>
+                  </div>
+                  <div class="bet-board-bar">
+                    <div class="bet-board-fill" :style="{ width: progressPercent(b) }"></div>
+                  </div>
+                </div>
+                <span class="bet-board-progress">{{ b.progress?.done ?? 0 }}/{{ b.progress?.total ?? b.target_n }}</span>
+              </div>
+            </div>
+          </section>
         </template>
       </div>
     </section>
-
-    <!-- 取消赌局确认弹窗 -->
     <dialog ref="cancelDialog" class="bet-dialog-modal">
       <div class="bet-dialog-box">
         <div class="bet-dialog-hero">
@@ -539,6 +566,36 @@ onBeforeUnmount(() => {
 }
 .bet-progress-text { margin-top: 8px; font-size: 13px; color: #5b6b6a; }
 .bet-empty { font-size: 13px; color: #9aa8a6; padding: 8px 0; }
+.bet-board-count { font-size: 12px; font-weight: 500; color: #7a8a89; margin-left: 8px; }
+.bet-board { display: flex; flex-direction: column; gap: 10px; }
+.bet-board-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: var(--bg-subtle, #f8fafb);
+  border: 1px solid var(--border, #eef4f3);
+}
+.bet-board-rank {
+  flex: 0 0 24px;
+  height: 24px;
+  border-radius: 50%;
+  background: rgba(20, 184, 166, 0.12);
+  color: #0f766e;
+  font-size: 12px;
+  font-weight: 700;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.bet-board-main { flex: 1; min-width: 0; }
+.bet-board-top { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; margin-bottom: 6px; }
+.bet-board-name { font-size: 14px; font-weight: 600; color: var(--text-main, #1f2937); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bet-board-meta { font-size: 12px; color: #7a8a89; flex-shrink: 0; }
+.bet-board-bar { height: 8px; background: #eef4f3; border-radius: 999px; overflow: hidden; }
+.bet-board-fill { height: 100%; background: linear-gradient(90deg, #14b8a6, #0d9488); border-radius: 999px; transition: width 0.4s ease; }
+.bet-board-progress { flex: 0 0 auto; font-size: 13px; font-weight: 700; color: #0d9488; font-variant-numeric: tabular-nums; }
 .bet-history-row {
   display: flex;
   justify-content: space-between;

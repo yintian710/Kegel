@@ -15,6 +15,12 @@ async def bets(request: Request):
     return good(await betting.bets_view(user))
 
 
+@router.get("/bets/board")
+async def bets_board(request: Request):
+    auth.require_user(current_user(request))
+    return good(await betting.active_bets_board())
+
+
 @router.post("/bets")
 async def open_bet(request: Request):
     body = await json_body(request)

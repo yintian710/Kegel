@@ -358,11 +358,13 @@ export interface BetItem {
   progress?: BetProgress
 }
 export interface BetsData { pool: number; tiers: BetTier[]; stake_max: number; active: BetItem | null; items: BetItem[] }
+export interface BetBoardData { items: BetItem[]; total: number }
 export interface OpenBetData { bet: BetItem; wallet: Wallet }
 export interface ClaimBetData { bet: BetItem; wallet: Wallet; claimed: number }
 export interface CancelBetData { bet: BetItem; wallet: Wallet; refund: number; pool_add: number }
 export const bets = {
   get: (config?: RequestConfig) => get<BetsData>('/bets', config),
+  board: (config?: RequestConfig) => get<BetBoardData>('/bets/board', config),
   open: (input: { target_n: number; stake: number }, config?: RequestConfig) => post<OpenBetData>('/bets', input, config),
   claim: (id: string, config?: RequestConfig) => post<ClaimBetData>(`/bets/${encodeURIComponent(id)}/claim`, {}, config),
   cancel: (id: string, config?: RequestConfig) => post<CancelBetData>(`/bets/${encodeURIComponent(id)}/cancel`, {}, config),

@@ -454,3 +454,40 @@ async def test_today_checked_keeps_active(client):
     await betting.settle_due()
     row = await fetch_one("SELECT status FROM bets WHERE id=$1", int(bet["id"]))
     assert row["status"] == "active"  # 还有后续工作日未到，继续
+
+
+async def test_active_bets_board(client):
+    """线上赌局榜：列出所有进行中的赌局与进度，按完成数降序；不含已结算。"""
+    # A 完成 2 天、B 完成 1 天、C 未开始；再来一个 D 已取消（不应出现）
+    await seed_wallet(70, 20000)
+    await seed_wallet(71, 20000)
+    await seed_wallet(72, 20000)
+    await seed_wallet(73, 20000)
+    cA, rA = await client.request("/api/bets", {"target_n": 10, "stake": 100}, user=70)
+    cB, rB = await client.request("/api/bets", {"target_n": 5, "stake": 100}, user=71)
+    cC, rC = await client.request("/api/bets", {"target_n": 5, "stake": 100}, user=72)
+    cD, rD = await client.request("/api/bets", {"target_n": 5, "stake": 100}, user=73)
+    await client.request(f"/api/bets/{rD['bet']['id']}/cancel", {}, user=73)
+    # A 完成 2 天，B 完成 1 天
+    start = date.fromisoformat(rA["bet"]["start_day"])
+    d = start
+    for k in range(2):
+        while not await workdays.is_workday(d):
+            d += timedelta(days=1)
+        await complete_day(70, d.isoformat(), rank=k + 1)
+        d += timedelta(days=1)
+    await complete_day(71, start.isoformat(), rank=50)  # 与 A 错开 rank，避免 UNIQUE(day,rank) 冲突
+
+    code, board = await client.request("/api/bets/board", None, user=70)
+    assert code == 200, board
+    ids = [b["id"] for b in board["items"]]
+    assert rD["bet"]["id"] not in ids  # 已取消不出现
+    assert set(ids) == {rA["bet"]["id"], rB["bet"]["id"], rC["bet"]["id"]}
+    # 按完成数降序：A(2) > B(1) > C(0)
+    assert ids[0] == rA["bet"]["id"]
+    assert ids[1] == rB["bet"]["id"]
+    assert board["items"][0]["progress"]["done"] == 2
+    assert board["items"][1]["progress"]["done"] == 1
+    assert board["items"][2]["progress"]["done"] == 0
+    # 未登录 401
+    assert (await client.request("/api/bets/board", None))[0] == 401

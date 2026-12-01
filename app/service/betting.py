@@ -108,6 +108,18 @@ async def bets_view(user: dict) -> dict:
             "active": active, "items": items}
 
 
+async def active_bets_board() -> dict:
+    """所有人当前进行中的赌局（线上赌局榜）：按完成进度降序、再按开始时间升序。"""
+    rows = await fetch("SELECT * FROM bets WHERE status='active' ORDER BY id ASC")
+    items = []
+    for row in rows:
+        view = _bet_view(row)
+        view["progress"] = await _progress(row)
+        items.append(view)
+    items.sort(key=lambda r: (-r["progress"]["done"], r["created_at"] or ""))
+    return {"items": items, "total": len(items)}
+
+
 # ── 开赌 ──────────────────────────────────────────────────────────────────────
 
 async def open_bet(user: dict, body: dict) -> dict:
