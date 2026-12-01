@@ -27,6 +27,36 @@ const mottoInput = ref('')
 const optInBoard = ref(false)
 const MOTTO_MAX = 30
 
+const myUsername = computed(() => identity.user.value?.username ?? '')
+
+// 补写决心弹窗
+const mottoDialog = ref<HTMLDialogElement | null>(null)
+const mottoTarget = ref<BetItem | null>(null)
+const mottoEdit = ref('')
+
+function openMottoEditor(bet: BetItem): void {
+  mottoTarget.value = bet
+  mottoEdit.value = bet.motto || ''
+  mottoDialog.value?.showModal()
+}
+
+async function confirmMotto(): Promise<void> {
+  const bet = mottoTarget.value
+  if (!bet) return
+  busy.value = true
+  try {
+    await betsApi.setMotto(bet.id, mottoEdit.value.trim())
+    notify('决心已更新')
+    mottoDialog.value?.close()
+    mottoTarget.value = null
+    await refresh()
+  } catch (error) {
+    notify(messageOf(error), true)
+  } finally {
+    busy.value = false
+  }
+}
+
 function notify(message: string, isError = false): void {
   notice.value = message
   noticeError.value = isError
@@ -371,7 +401,15 @@ onBeforeUnmount(() => {
                           <div class="bet-board-fill" :class="'fill-' + sec.key" :style="{ width: progressPercent(b) }"></div>
                         </div>
                       </div>
-                      <span class="bet-board-progress" :class="'prog-' + sec.key">{{ boardProgressText(b) }}</span>
+                      <div class="bet-board-right">
+                        <span class="bet-board-progress" :class="'prog-' + sec.key">{{ boardProgressText(b) }}</span>
+                        <button
+                          v-if="b.username === myUsername"
+                          class="bet-board-motto-btn"
+                          type="button"
+                          @click="openMottoEditor(b)"
+                        >{{ b.motto ? '改决心' : '添加决心' }}</button>
+                      </div>
                     </div>
                   </div>
                 </template>
@@ -406,6 +444,27 @@ onBeforeUnmount(() => {
           <button class="bet-dialog-cancel" type="button" :disabled="busy" @click="cancelDialog?.close()">再想想</button>
           <button class="bet-dialog-confirm" type="button" :disabled="busy" @click="confirmCancel">
             {{ busy ? '处理中…' : '确认取消' }}
+          </button>
+        </div>
+      </div>
+    </dialog>
+
+    <!-- 补写/修改决心弹窗 -->
+    <dialog ref="mottoDialog" class="bet-dialog-modal">
+      <div class="bet-dialog-box">
+        <div class="bet-dialog-hero">
+          <div class="bet-dialog-icon motto">✍️</div>
+          <h2 class="bet-dialog-title">{{ mottoTarget?.motto ? '修改决心' : '立下决心' }}</h2>
+          <p class="bet-dialog-sub">写一句话，让大家看到你的决心（最多 {{ MOTTO_MAX }} 字）。</p>
+        </div>
+        <div class="bet-motto-input-wrap">
+          <input v-model="mottoEdit" type="text" :maxlength="MOTTO_MAX" placeholder="写一句宣言…" class="bet-motto-input" />
+          <span class="bet-motto-count">{{ mottoEdit.length }}/{{ MOTTO_MAX }}</span>
+        </div>
+        <div class="bet-dialog-actions">
+          <button class="bet-dialog-cancel" type="button" :disabled="busy" @click="mottoDialog?.close()">取消</button>
+          <button class="bet-dialog-confirm mint" type="button" :disabled="busy" @click="confirmMotto">
+            {{ busy ? '保存中…' : '保存决心' }}
           </button>
         </div>
       </div>
@@ -678,6 +737,13 @@ onBeforeUnmount(() => {
 .bet-board-bar { height: 8px; background: #eef4f3; border-radius: 999px; overflow: hidden; }
 .bet-board-fill { height: 100%; background: linear-gradient(90deg, #14b8a6, #0d9488); border-radius: 999px; transition: width 0.4s ease; }
 .bet-board-progress { flex: 0 0 auto; font-size: 13px; font-weight: 700; color: #0d9488; font-variant-numeric: tabular-nums; }
+.bet-board-right { display: flex; flex-direction: column; align-items: flex-end; gap: 6px; flex: 0 0 auto; }
+.bet-board-motto-btn {
+  font-size: 11px; padding: 3px 10px; border-radius: 999px;
+  background: rgba(20, 184, 166, 0.1); color: #0f766e;
+  border: 1px solid rgba(20, 184, 166, 0.25); cursor: pointer; white-space: nowrap;
+}
+.bet-board-motto-btn:hover { background: rgba(20, 184, 166, 0.18); }
 .bet-history-row {
   display: flex;
   justify-content: space-between;
@@ -739,6 +805,7 @@ onBeforeUnmount(() => {
   display: flex; align-items: center; justify-content: center; font-size: 30px;
 }
 .bet-dialog-title { font-size: 19px; font-weight: 800; color: var(--text-main, #1f2937); margin: 0; }
+.bet-dialog-icon.motto { background: rgba(20, 184, 166, 0.12); border-color: rgba(20, 184, 166, 0.3); }
 .bet-dialog-sub { font-size: 13px; color: var(--text-muted, #6b7c7a); margin: 0; }
 .bet-dialog-info {
   background: var(--bg-subtle, #f8fafb);
@@ -767,4 +834,8 @@ onBeforeUnmount(() => {
   box-shadow: 0 4px 14px rgba(217, 119, 6, 0.28);
 }
 .bet-dialog-confirm:disabled, .bet-dialog-cancel:disabled { opacity: 0.6; cursor: not-allowed; }
+.bet-dialog-confirm.mint {
+  background: linear-gradient(135deg, #0d9488 0%, #10b981 100%);
+  box-shadow: 0 4px 14px rgba(13, 148, 136, 0.28);
+}
 </style>

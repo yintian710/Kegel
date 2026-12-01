@@ -370,6 +370,7 @@ export const bets = {
   open: (input: { target_n: number; stake: number; motto?: string; board_opt_in?: boolean }, config?: RequestConfig) => post<OpenBetData>('/bets', input, config),
   claim: (id: string, config?: RequestConfig) => post<ClaimBetData>(`/bets/${encodeURIComponent(id)}/claim`, {}, config),
   cancel: (id: string, config?: RequestConfig) => post<CancelBetData>(`/bets/${encodeURIComponent(id)}/cancel`, {}, config),
+  setMotto: (id: string, motto: string, config?: RequestConfig) => post<{ bet: BetItem }>(`/bets/${encodeURIComponent(id)}/motto`, { motto }, config),
 }
 
 export interface CalendarDay { day: string; weekday: number; is_workday: boolean; holiday_name: string; is_today: boolean; checked: boolean }

@@ -135,6 +135,17 @@ async def active_bets_board() -> dict:
 
 # ── 开赌 ──────────────────────────────────────────────────────────────────────
 
+def _parse_motto(raw) -> str:
+    if raw is None:
+        return ""
+    if not isinstance(raw, str):
+        raise APIError("宣言需为文本")
+    raw = raw.strip()
+    if len(raw) > MOTTO_MAX:
+        raise APIError(f"宣言最多 {MOTTO_MAX} 个字")
+    return raw
+
+
 async def open_bet(user: dict, body: dict) -> dict:
     target_n = body.get("target_n")
     stake = body.get("stake")
@@ -146,14 +157,7 @@ async def open_bet(user: dict, body: dict) -> dict:
     multiplier_bp = _multiplier_for(tiers, target_n)
     if multiplier_bp is None:
         raise APIError("目标天数不在可选档位内")
-    motto = body.get("motto", "")
-    if motto is None:
-        motto = ""
-    if not isinstance(motto, str):
-        raise APIError("宣言需为文本")
-    motto = motto.strip()
-    if len(motto) > MOTTO_MAX:
-        raise APIError(f"宣言最多 {MOTTO_MAX} 个字")
+    motto = _parse_motto(body.get("motto"))
     board_opt_in = bool(body.get("board_opt_in", False))
 
     async with write_txn():
@@ -308,3 +312,17 @@ async def cancel_bet(user: dict, bet_id: str) -> dict:
         fresh = await fetch_one("SELECT * FROM bets WHERE id=$1", row["id"])
     return {"bet": _bet_view(fresh), "wallet": await credits.wallet_view(user["id"]), "refund": refund,
             "pool_add": pool_add}
+
+
+async def set_motto(user: dict, bet_id: str, body: dict) -> dict:
+    """给本人的某局补写/更新决心宣言（仅限已勾选参与线上赌局的赌局，且只能写自己的）。"""
+    motto = _parse_motto(body.get("motto"))
+    async with write_txn():
+        row = await fetch_one("SELECT * FROM bets WHERE id=$1 AND user_id=$2", int(bet_id), user["id"])
+        if not row:
+            raise APIError("赌局不存在", 404)
+        if not row.get("board_opt_in"):
+            raise APIError("该赌局未参与线上赌局，无法设置决心", 409)
+        await execute("UPDATE bets SET motto=$1 WHERE id=$2", motto, row["id"])
+        fresh = await fetch_one("SELECT * FROM bets WHERE id=$1", row["id"])
+    return {"bet": _bet_view(fresh)}

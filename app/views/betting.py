@@ -35,3 +35,9 @@ async def claim_bet(request: Request, bet_id: str):
 @router.post("/bets/{bet_id}/cancel")
 async def cancel_bet(request: Request, bet_id: str):
     return good(await betting.cancel_bet(auth.require_user(current_user(request)), bet_id))
+
+
+@router.post("/bets/{bet_id}/motto")
+async def set_motto(request: Request, bet_id: str):
+    body = await json_body(request)
+    return good(await betting.set_motto(auth.require_user(current_user(request)), bet_id, body))
