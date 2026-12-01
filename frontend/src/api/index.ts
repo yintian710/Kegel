@@ -355,6 +355,7 @@ export interface BetItem {
   payout: number
   created_at: string
   settled_at: string | null
+  motto: string
   progress?: BetProgress
 }
 export interface BetsData { pool: number; tiers: BetTier[]; stake_max: number; active: BetItem | null; items: BetItem[] }
@@ -365,7 +366,7 @@ export interface CancelBetData { bet: BetItem; wallet: Wallet; refund: number; p
 export const bets = {
   get: (config?: RequestConfig) => get<BetsData>('/bets', config),
   board: (config?: RequestConfig) => get<BetBoardData>('/bets/board', config),
-  open: (input: { target_n: number; stake: number }, config?: RequestConfig) => post<OpenBetData>('/bets', input, config),
+  open: (input: { target_n: number; stake: number; motto?: string }, config?: RequestConfig) => post<OpenBetData>('/bets', input, config),
   claim: (id: string, config?: RequestConfig) => post<ClaimBetData>(`/bets/${encodeURIComponent(id)}/claim`, {}, config),
   cancel: (id: string, config?: RequestConfig) => post<CancelBetData>(`/bets/${encodeURIComponent(id)}/cancel`, {}, config),
 }

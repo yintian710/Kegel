@@ -491,3 +491,32 @@ async def test_active_bets_board(client):
     assert board["items"][2]["progress"]["done"] == 0
     # 未登录 401
     assert (await client.request("/api/bets/board", None))[0] == 401
+
+
+async def test_motto_saved_and_shown_in_board(client):
+    """押注宣言：开赌带 motto，bet 与线上赌局榜都能看到；不带则空串。"""
+    await seed_wallet(80, 10000)
+    await seed_wallet(81, 10000)
+    code, res = await client.request("/api/bets", {"target_n": 5, "stake": 100, "motto": "这次绝不掉链子！"}, user=80)
+    assert code == 200, res
+    assert res["bet"]["motto"] == "这次绝不掉链子！"
+    code, res2 = await client.request("/api/bets", {"target_n": 5, "stake": 100}, user=81)
+    assert res2["bet"]["motto"] == ""
+    code, board = await client.request("/api/bets/board", None, user=80)
+    by_user = {b["username"]: b for b in board["items"]}
+    assert by_user["user80"]["motto"] == "这次绝不掉链子！"
+    assert by_user["user81"]["motto"] == ""
+
+
+async def test_motto_length_limit_and_trim(client):
+    """宣言：超过 30 字拒绝；首尾空白被裁剪。"""
+    await seed_wallet(82, 10000)
+    code, msg = await client.request("/api/bets", {"target_n": 5, "stake": 100, "motto": "字" * 31}, user=82)
+    assert code == 400
+    # 恰好 30 字允许
+    code, res = await client.request("/api/bets", {"target_n": 5, "stake": 100, "motto": "字" * 30}, user=82)
+    assert code == 200
+    await client.request(f"/api/bets/{res['bet']['id']}/cancel", {}, user=82)
+    # 首尾空白裁剪
+    code, res = await client.request("/api/bets", {"target_n": 5, "stake": 100, "motto": "  冲刺  "}, user=82)
+    assert code == 200 and res["bet"]["motto"] == "冲刺"

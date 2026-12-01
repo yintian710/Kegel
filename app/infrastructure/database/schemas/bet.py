@@ -21,6 +21,7 @@ class Bet(Model):
     payout = fields.BigIntField(default=0)
     created_at = fields.FloatField()
     settled_at = fields.FloatField(null=True)
+    motto = fields.TextField(default="")
 
     class Meta:
         table = "bets"

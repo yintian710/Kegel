@@ -23,6 +23,8 @@ const activeSub = ref<SubKey>('leverage')
 
 const selectedDays = ref<number | null>(null)
 const stakeInput = ref<number>(100)
+const mottoInput = ref('')
+const MOTTO_MAX = 30
 
 function notify(message: string, isError = false): void {
   notice.value = message
@@ -87,9 +89,10 @@ async function openBet(): Promise<void> {
   }
   busy.value = true
   try {
-    await betsApi.open({ target_n: selectedTier.value.days, stake })
+    await betsApi.open({ target_n: selectedTier.value.days, stake, motto: mottoInput.value.trim() })
     notify(`押注成功，赌接下来 ${selectedTier.value.days} 个工作日连续打卡！`)
     selectedDays.value = null
+    mottoInput.value = ''
     await refresh()
   } catch (error) {
     notify(messageOf(error), true)
@@ -272,6 +275,20 @@ onBeforeUnmount(() => {
               <span class="bet-stake-max">上限 {{ stakeMax }}</span>
             </div>
 
+            <div class="bet-motto-row">
+              <label class="bet-stake-label">立下决心<span class="bet-motto-optional">（可选，会展示在线上赌局）</span></label>
+              <div class="bet-motto-input-wrap">
+                <input
+                  v-model="mottoInput"
+                  type="text"
+                  :maxlength="MOTTO_MAX"
+                  placeholder="写一句宣言，让大家看到你的决心"
+                  class="bet-motto-input"
+                />
+                <span class="bet-motto-count">{{ mottoInput.length }}/{{ MOTTO_MAX }}</span>
+              </div>
+            </div>
+
             <div class="bet-preview">
               赢了可领 <strong>{{ projectPayout }}</strong> 积分
               <span class="bet-preview-hint">（本金×倍率，另有杠杆基金返还）</span>
@@ -316,6 +333,7 @@ onBeforeUnmount(() => {
                     <span class="bet-board-name">{{ b.username }}</span>
                     <span class="bet-board-meta">{{ multiplierLabel(b.multiplier_bp) }} · 本金 {{ b.stake }}</span>
                   </div>
+                  <div v-if="b.motto" class="bet-board-motto">「{{ b.motto }}」</div>
                   <div class="bet-board-bar">
                     <div class="bet-board-fill" :style="{ width: progressPercent(b) }"></div>
                   </div>
@@ -496,6 +514,18 @@ onBeforeUnmount(() => {
 .bet-tier-multi { font-size: 22px; font-weight: 800; color: #0d9488; }
 .bet-tier-hint { font-size: 11px; color: #7a8a89; }
 .bet-stake-row { display: flex; align-items: center; gap: 12px; margin-bottom: 12px; flex-wrap: wrap; }
+.bet-motto-row { margin-bottom: 12px; }
+.bet-motto-optional { font-size: 12px; color: #9aa8a6; margin-left: 6px; }
+.bet-motto-input-wrap { position: relative; margin-top: 6px; }
+.bet-motto-input {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 9px 68px 9px 12px;
+  border: 1px solid #d1dbd9;
+  border-radius: 10px;
+  font-size: 14px;
+}
+.bet-motto-count { position: absolute; right: 12px; top: 50%; transform: translateY(-50%); font-size: 12px; color: #9aa8a6; }
 .bet-stake-label { font-size: 14px; color: #374151; }
 .bet-stake-input {
   width: 140px;
@@ -593,6 +623,7 @@ onBeforeUnmount(() => {
 .bet-board-top { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; margin-bottom: 6px; }
 .bet-board-name { font-size: 14px; font-weight: 600; color: var(--text-main, #1f2937); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .bet-board-meta { font-size: 12px; color: #7a8a89; flex-shrink: 0; }
+.bet-board-motto { font-size: 12px; color: #0f766e; margin-bottom: 6px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .bet-board-bar { height: 8px; background: #eef4f3; border-radius: 999px; overflow: hidden; }
 .bet-board-fill { height: 100%; background: linear-gradient(90deg, #14b8a6, #0d9488); border-radius: 999px; transition: width 0.4s ease; }
 .bet-board-progress { flex: 0 0 auto; font-size: 13px; font-weight: 700; color: #0d9488; font-variant-numeric: tabular-nums; }

@@ -19,6 +19,7 @@ from app.utils.exceptions import APIError
 from app.utils.snowflake import next_id
 
 STAKE_MAX = 10000
+MOTTO_MAX = 30
 DEFAULT_BET_TIERS = [
     {"days": 5, "multiplier_bp": 11000},
     {"days": 10, "multiplier_bp": 13000},
@@ -78,6 +79,7 @@ def _bet_view(row: dict) -> dict:
         "payout": row["payout"],
         "created_at": timeutil.iso_time(row["created_at"]),
         "settled_at": timeutil.iso_time(row["settled_at"]),
+        "motto": row.get("motto") or "",
     }
 
 
@@ -133,6 +135,14 @@ async def open_bet(user: dict, body: dict) -> dict:
     multiplier_bp = _multiplier_for(tiers, target_n)
     if multiplier_bp is None:
         raise APIError("目标天数不在可选档位内")
+    motto = body.get("motto", "")
+    if motto is None:
+        motto = ""
+    if not isinstance(motto, str):
+        raise APIError("宣言需为文本")
+    motto = motto.strip()
+    if len(motto) > MOTTO_MAX:
+        raise APIError(f"宣言最多 {MOTTO_MAX} 个字")
 
     async with write_txn():
         now = timeutil.now()
@@ -157,19 +167,19 @@ async def open_bet(user: dict, body: dict) -> dict:
 
         bet_id = next_id()
         await credits.spend_points(user, stake, "bet_stake", f"bet_stake:{user['id']}:{today}", now)
-        await _insert_bet(bet_id, user, stake, target_n, multiplier_bp, start, deadline, now)
+        await _insert_bet(bet_id, user, stake, target_n, multiplier_bp, start, deadline, motto, now)
 
     rows = await fetch_one("SELECT * FROM bets WHERE id=$1", bet_id)
     return {"bet": _bet_view(rows), "wallet": await credits.wallet_view(user["id"])}
 
 
 async def _insert_bet(bet_id: int, user: dict, stake: int, target_n: int, multiplier_bp: int,
-                      start: date, deadline: date, now: float) -> int:
+                      start: date, deadline: date, motto: str, now: float) -> int:
     await execute(
         "INSERT INTO bets(id,user_id,username,stake,target_n,multiplier_bp,start_day,deadline_day,status,claim_status,"
-        "pending_payout,payout,created_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'active','none',0,0,$9)",
+        "pending_payout,payout,created_at,motto) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'active','none',0,0,$9,$10)",
         bet_id, user["id"], user["username"], stake, target_n, multiplier_bp,
-        start.isoformat(), deadline.isoformat(), now)
+        start.isoformat(), deadline.isoformat(), now, motto)
     return bet_id
 
 
