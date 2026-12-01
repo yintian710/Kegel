@@ -32,12 +32,36 @@ const myUsername = computed(() => identity.user.value?.username ?? '')
 // 补写决心弹窗
 const mottoDialog = ref<HTMLDialogElement | null>(null)
 const mottoTarget = ref<BetItem | null>(null)
+const publishDialog = ref<HTMLDialogElement | null>(null)
+const publishTarget = ref<BetItem | null>(null)
 const mottoEdit = ref('')
 
 function openMottoEditor(bet: BetItem): void {
   mottoTarget.value = bet
   mottoEdit.value = bet.motto || ''
   mottoDialog.value?.showModal()
+}
+
+async function publishBet(bet: BetItem): Promise<void> {
+  publishTarget.value = bet
+  publishDialog.value?.showModal()
+}
+
+async function confirmPublish(): Promise<void> {
+  const bet = publishTarget.value
+  if (!bet) return
+  busy.value = true
+  try {
+    await betsApi.publish(bet.id)
+    notify('已公开到线上赌局')
+    publishDialog.value?.close()
+    publishTarget.value = null
+    await refresh()
+  } catch (error) {
+    notify(messageOf(error), true)
+  } finally {
+    busy.value = false
+  }
 }
 
 async function confirmMotto(): Promise<void> {
@@ -371,6 +395,14 @@ onBeforeUnmount(() => {
                   <span v-if="b.status === 'won'" class="bet-num bet-num-win">+{{ b.payout || b.pending_payout }}</span>
                   <span v-else-if="b.status === 'lost'" class="bet-num bet-num-lost">杠杆基金 +{{ b.payout }}</span>
                   <span v-else-if="b.status === 'cancelled'" class="bet-num bet-num-lost">返还 {{ b.payout }}</span>
+                  <span v-if="b.board_opt_in" class="bet-pub-tag">已公开</span>
+                  <button
+                    v-else-if="b.status === 'active'"
+                    class="bet-pub-btn"
+                    type="button"
+                    :disabled="busy"
+                    @click="publishBet(b)"
+                  >公开到线上赌局</button>
                 </div>
               </div>
             </div>
@@ -465,6 +497,23 @@ onBeforeUnmount(() => {
           <button class="bet-dialog-cancel" type="button" :disabled="busy" @click="mottoDialog?.close()">取消</button>
           <button class="bet-dialog-confirm mint" type="button" :disabled="busy" @click="confirmMotto">
             {{ busy ? '保存中…' : '保存决心' }}
+          </button>
+        </div>
+      </div>
+    </dialog>
+
+    <!-- 公开到线上赌局确认弹窗（不可撤销） -->
+    <dialog ref="publishDialog" class="bet-dialog-modal">
+      <div class="bet-dialog-box">
+        <div class="bet-dialog-hero">
+          <div class="bet-dialog-icon motto">📢</div>
+          <h2 class="bet-dialog-title">公开到线上赌局？</h2>
+          <p class="bet-dialog-sub">公开后所有人可在「线上赌局」看到这局及其进度，<strong>此操作不可撤销</strong>。</p>
+        </div>
+        <div class="bet-dialog-actions">
+          <button class="bet-dialog-cancel" type="button" :disabled="busy" @click="publishDialog?.close()">再想想</button>
+          <button class="bet-dialog-confirm mint" type="button" :disabled="busy" @click="confirmPublish">
+            {{ busy ? '处理中…' : '确认公开' }}
           </button>
         </div>
       </div>
@@ -765,7 +814,14 @@ onBeforeUnmount(() => {
 .tone-lost { background: rgba(220, 38, 38, 0.1); color: #dc2626; }
 .tone-cancelled { background: rgba(107, 114, 128, 0.12); color: #6b7280; }
 .bet-history-desc { font-size: 13px; color: #5b6b6a; }
-.bet-history-nums { display: flex; gap: 14px; font-size: 13px; font-variant-numeric: tabular-nums; }
+.bet-history-nums { display: flex; gap: 14px; font-size: 13px; font-variant-numeric: tabular-nums; align-items: center; }
+.bet-pub-tag { font-size: 11px; color: #0d9488; background: rgba(13, 148, 136, 0.1); padding: 2px 8px; border-radius: 999px; }
+.bet-pub-btn {
+  font-size: 12px; padding: 3px 10px; border-radius: 999px;
+  background: rgba(37, 99, 235, 0.1); color: #2563eb;
+  border: 1px solid rgba(37, 99, 235, 0.25); cursor: pointer; white-space: nowrap;
+}
+.bet-pub-btn:hover { background: rgba(37, 99, 235, 0.18); }
 .bet-num { color: #7a8a89; }
 .bet-num-win { color: #0d9488; font-weight: 700; }
 .bet-num-lost { color: #d97706; }

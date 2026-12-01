@@ -326,3 +326,23 @@ async def set_motto(user: dict, bet_id: str, body: dict) -> dict:
         await execute("UPDATE bets SET motto=$1 WHERE id=$2", motto, row["id"])
         fresh = await fetch_one("SELECT * FROM bets WHERE id=$1", row["id"])
     return {"bet": _bet_view(fresh)}
+
+
+async def publish_bet(user: dict, bet_id: str) -> dict:
+    """把本人进行中的赌局公开到线上赌局榜（board_opt_in 0→1）。不可撤销；仅进行中可公开。
+
+    - 仅本人、仅 active 可公开；
+    - 已公开则幂等返回（不报错）；
+    - 已结算（won/lost/cancelled）不满足 active，拒绝。
+    """
+    async with write_txn():
+        row = await fetch_one("SELECT * FROM bets WHERE id=$1 AND user_id=$2", int(bet_id), user["id"])
+        if not row:
+            raise APIError("赌局不存在", 404)
+        if row.get("board_opt_in"):
+            return {"bet": _bet_view(row)}  # 已公开，幂等
+        if row["status"] != "active":
+            raise APIError("只有进行中的赌局可以公开", 409)
+        await execute("UPDATE bets SET board_opt_in=1 WHERE id=$1", row["id"])
+        fresh = await fetch_one("SELECT * FROM bets WHERE id=$1", row["id"])
+    return {"bet": _bet_view(fresh)}

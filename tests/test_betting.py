@@ -563,3 +563,36 @@ async def test_cannot_set_motto_if_not_opted_in(client):
     code, res = await client.request("/api/bets", {"target_n": 5, "stake": 100, "board_opt_in": False}, user=92)
     bid = res["bet"]["id"]
     assert (await client.request(f"/api/bets/{bid}/motto", {"motto": "x"}, user=92))[0] == 409
+
+
+async def test_publish_existing_active_bet(client):
+    """已开但未公开的进行中赌局可后补公开；公开后不可撤销；非进行中不可公开；他人不可。"""
+    await seed_wallet(95, 10000)
+    # 开赌但不公开
+    code, res = await client.request("/api/bets", {"target_n": 5, "stake": 100, "board_opt_in": False}, user=95)
+    bid = res["bet"]["id"]
+    assert res["bet"]["board_opt_in"] is False
+    # 榜上还没有
+    code, board = await client.request("/api/bets/board", None, user=95)
+    assert bid not in [b["id"] for b in board["groups"]["active"]]
+    # 公开
+    code, r = await client.request(f"/api/bets/{bid}/publish", {}, user=95)
+    assert code == 200 and r["bet"]["board_opt_in"] is True
+    # 榜上出现
+    code, board = await client.request("/api/bets/board", None, user=95)
+    assert bid in [b["id"] for b in board["groups"]["active"]]
+    # 幂等：再公开不报错，仍为 True
+    code, r2 = await client.request(f"/api/bets/{bid}/publish", {}, user=95)
+    assert code == 200 and r2["bet"]["board_opt_in"] is True
+    # 他人不可公开
+    await seed_wallet(96, 10000)
+    assert (await client.request(f"/api/bets/{bid}/publish", {}, user=96))[0] == 404
+
+
+async def test_cannot_publish_settled_bet(client):
+    """已结算（取消）的赌局不可公开。"""
+    await seed_wallet(97, 10000)
+    code, res = await client.request("/api/bets", {"target_n": 5, "stake": 100, "board_opt_in": False}, user=97)
+    bid = res["bet"]["id"]
+    await client.request(f"/api/bets/{bid}/cancel", {}, user=97)
+    assert (await client.request(f"/api/bets/{bid}/publish", {}, user=97))[0] == 409
