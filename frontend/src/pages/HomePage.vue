@@ -152,7 +152,7 @@ const rewardRules = computed(() => {
 })
 
 const topEntries = computed(() => {
-  return (statusData.value?.leaderboard || []).slice(0, 5)
+  return statusData.value?.leaderboard || []
 })
 
 // 打卡送抽卡券档位（后端 ticket_reward_tiers）
@@ -1004,6 +1004,9 @@ onBeforeUnmount(() => {
   display: flex;
   flex-direction: column;
   gap: 8px;
+  max-height: 420px;
+  overflow-y: auto;
+  padding-right: 4px;
 }
 
 .leaderboard-item {

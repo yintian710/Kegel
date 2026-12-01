@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import re
 import time
 from datetime import date, datetime, timedelta
 from typing import Any
@@ -9,7 +10,7 @@ from urllib.parse import urlsplit
 from app.common.http_client import json_request
 from app.config import Settings
 from app.infrastructure.database import execute, fetch, fetch_one, write_txn
-from app.service import auth, catalog, credits, practice, review, titles
+from app.service import auth, catalog, credits, practice, review, titles, workdays
 from app.utils import timeutil
 from app.utils.exceptions import APIError
 
@@ -133,11 +134,8 @@ async def open_today(reason: str) -> None:
 
 
 
-def _previous_workday(value: date) -> date:
-    value -= timedelta(days=1)
-    while value.weekday() >= 5:
-        value -= timedelta(days=1)
-    return value
+async def _previous_workday(value: date) -> date:
+    return await workdays.previous_workday(value)
 
 
 async def _workday_streak(user_id: str, day: str) -> int:
@@ -145,23 +143,23 @@ async def _workday_streak(user_id: str, day: str) -> int:
     completed: set[date] = set()
     for row in await fetch("SELECT day FROM entries WHERE user_id=$1 AND day<$2 ORDER BY day DESC", user_id, day):
         completed_day = date.fromisoformat(row["day"])
-        if completed_day.weekday() < 5:
+        if await workdays.is_workday(completed_day):
             completed.add(completed_day)
 
-    streak = 1 if current.weekday() < 5 else 0
-    expected = _previous_workday(current)
+    streak = 1 if await workdays.is_workday(current) else 0
+    expected = await workdays.previous_workday(current)
     while expected in completed:
         streak += 1
-        expected = _previous_workday(expected)
+        expected = await workdays.previous_workday(expected)
     return streak
 
 
-def _streak_ending(workdays: set[date], last: date) -> int:
-    """以 last（已完成的工作日）为末日向前数连续工作日；周末不增天也不中断（同 _workday_streak）。"""
-    streak, expected = 1, _previous_workday(last)
-    while expected in workdays:
+async def _streak_ending(workdays_set: set[date], last: date) -> int:
+    """以 last（已完成的工作日）为末日向前数连续工作日；非工作日不增天也不中断。"""
+    streak, expected = 1, await workdays.previous_workday(last)
+    while expected in workdays_set:
         streak += 1
-        expected = _previous_workday(expected)
+        expected = await workdays.previous_workday(expected)
     return streak
 
 
@@ -169,7 +167,7 @@ async def streak_leaderboard(today: str, limit: int = 50) -> dict:
     """连续打卡榜：按当前连续工作日数排名。今日已完成，或上一个工作日已完成（连续仍有效）的用户才上榜。
     不发货名单用户置灰、不占名次（与每日榜一致）。"""
     current = date.fromisoformat(today)
-    previous = _previous_workday(current)
+    previous = await workdays.previous_workday(current)
     days_by_user: dict[str, set[date]] = {}
     names: dict[str, str] = {}
     for row in await fetch("SELECT user_id,username,day FROM entries WHERE day>=$1 ORDER BY day",
@@ -179,12 +177,12 @@ async def streak_leaderboard(today: str, limit: int = 50) -> dict:
     skipped = await catalog.no_payout_ids()
     rows = []
     for user_id, days in days_by_user.items():
-        workdays = {d for d in days if d.weekday() < 5}
-        done_today = current in workdays
+        work_days = {d for d in days if await workdays.is_workday(d)}
+        done_today = current in work_days
         if done_today:
-            streak = _streak_ending(workdays, current)
-        elif previous in workdays:
-            streak = _streak_ending(workdays, previous)
+            streak = await _streak_ending(work_days, current)
+        elif previous in work_days:
+            streak = await _streak_ending(work_days, previous)
         else:
             continue
         rows.append({"user_id": user_id, "username": names[user_id], "streak_days": streak, "done_today": done_today})
@@ -263,7 +261,7 @@ async def status_view(user: dict | None, now: float, subject: str = "") -> dict:
               "username": row["username"], "amount": row["amount"], "reward_status": row["reward_status"],
               "completed_at": timeutil.iso_time(row["completed_at"])}
              for row in await fetch("SELECT rank,user_id,username,amount,reward_status,completed_at FROM entries "
-                                    "WHERE day=$1 ORDER BY rank LIMIT 50", day["day"])]
+                                    "WHERE day=$1 ORDER BY rank", day["day"])]
     return {"user": user, "day": day["day"], "is_open": day["opened_at"] is not None,
             "opened_at": timeutil.iso_time(day["opened_at"]), "open_reason": day["open_reason"],
             "deadline": config["deadline"], "timezone": Settings.SITE_TZ_NAME,
@@ -276,6 +274,67 @@ async def status_view(user: dict | None, now: float, subject: str = "") -> dict:
             "session": practice.view(session, now), "review": pending,
             "streak_days": streak_days, "leaderboard": board, "tickets": tickets,
             "equipped_title": equipped_title}
+
+
+_DAY_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+
+
+def _normalize_day(day: str | None) -> str:
+    """校验并归一化日期参数 YYYY-MM-DD；为空取今天，非法直接报错。"""
+    if not day:
+        return timeutil.day_key()
+    if not isinstance(day, str) or not _DAY_RE.match(day):
+        raise APIError("日期格式须为 YYYY-MM-DD")
+    try:
+        date.fromisoformat(day)
+    except ValueError:
+        raise APIError("日期格式须为 YYYY-MM-DD") from None
+    return day
+
+
+async def day_leaderboard(day: str | None) -> dict:
+    """公开：按日期查看当日打卡榜（名次、完成时间、积分赠礼）。默认今天。"""
+    target = _normalize_day(day)
+    ranks = await _effective_ranks(target)
+    rows = await fetch("SELECT rank,user_id,username,amount,reward_status,completed_at FROM entries "
+                       "WHERE day=$1 ORDER BY rank", target)
+    board = [{"rank": ranks.get(row["user_id"]), "position": row["rank"],
+              "skipped": ranks.get(row["user_id"]) is None,
+              "username": row["username"], "user_id": row["user_id"], "amount": row["amount"],
+              "reward_status": row["reward_status"], "completed_at": timeutil.iso_time(row["completed_at"])}
+             for row in rows]
+    return {"day": target, "total": len(board), "leaderboard": board}
+
+
+async def user_checkin_records(user_id: str, limit: int = 200) -> dict:
+    """公开：某用户的打卡记录（日期、名次、打卡时间），用于榜单点击用户名的弹窗。"""
+    if not isinstance(user_id, str) or not user_id.isascii() or not user_id.isdecimal():
+        raise APIError("无效的用户 ID")
+    limit = max(1, min(int(limit), 500))
+    rows = await fetch(
+        "SELECT day,user_id,username,rank,amount,reward_status,completed_at,flow_id "
+        "FROM entries WHERE user_id=$1 ORDER BY day DESC LIMIT $2", user_id, limit)
+    username = rows[0]["username"] if rows else ""
+    if not username:
+        wallet = await fetch_one("SELECT username FROM points_wallets WHERE user_id=$1", user_id)
+        username = wallet["username"] if wallet else ""
+
+    # 逐次打卡时间来自 practice_triggers（flow_id 关联）
+    flow_ids = [r["flow_id"] for r in rows if r["flow_id"]]
+    steps: dict[str, list[float]] = {}
+    if flow_ids:
+        for t in await fetch(
+                "SELECT flow_id,group_no,created_at FROM practice_triggers "
+                "WHERE flow_id = ANY($1::text[]) ORDER BY flow_id,group_no", flow_ids):
+            steps.setdefault(t["flow_id"], []).append(t["created_at"])
+
+    records = [{
+        "day": r["day"], "rank": r["rank"], "amount": r["amount"],
+        "reward_status": r["reward_status"],
+        "completed_at": timeutil.iso_time(r["completed_at"]),
+        "steps": [timeutil.iso_time(s) for s in steps.get(r["flow_id"] or "", [])],
+    } for r in rows]
+    return {"user": {"user_id": user_id, "username": username}, "records": records}
 
 
 async def practice_api_view(user: dict | None, today: str) -> dict:
@@ -421,13 +480,23 @@ async def upload_training_record(user: dict, body: dict) -> dict:
 # ── 定时任务 ──────────────────────────────────────────────────────────────────
 
 _next_condition = 0.0
+_next_bet_settle = 0.0
 
 
 async def tick() -> None:
     """Once a second: roll the day over and, while closed, poll the optional condition URL every 30 seconds."""
-    global _next_condition
+    global _next_condition, _next_bet_settle
     try:
         day = await ensure_day(timeutil.now())
+        # 押宝结算：每 60 秒尝试一次，避免每秒扫表。
+        monotonic0 = time.monotonic()
+        if monotonic0 >= _next_bet_settle:
+            _next_bet_settle = monotonic0 + 60
+            try:
+                from app.service import betting
+                await betting.settle_due()
+            except Exception as exc:  # noqa: BLE001
+                print(f"押宝结算失败: {type(exc).__name__}", flush=True)
         url = (await get_settings())["condition_url"]
         monotonic = time.monotonic()
         if day["opened_at"] is None and url and monotonic >= _next_condition:
@@ -439,3 +508,26 @@ async def tick() -> None:
                 await open_today("condition")
     except Exception as exc:
         print(f"开启条件检查失败: {type(exc).__name__}", flush=True)
+
+
+# ── 月历 ──────────────────────────────────────────────────────────────────────
+
+async def calendar_view(user: dict | None, month: str) -> dict:
+    """某月每天的工作日/节假日标注；登录用户补当日是否已打卡。month 形如 YYYY-MM。"""
+    import re
+    if not re.fullmatch(r"\d{4}-\d{2}", month or ""):
+        raise APIError("月份格式需为 YYYY-MM")
+    await workdays.ensure_holidays_loaded()
+    days = await workdays.month_calendar(month)
+    if user:
+        checked = set()
+        first = f"{month}-01"
+        # 直接按前缀取该月本人打卡的日期
+        for row in await fetch("SELECT day FROM entries WHERE user_id=$1 AND day LIKE $2", user["id"], f"{month}-%"):
+            checked.add(row["day"])
+        for d in days:
+            d["checked"] = d["day"] in checked
+    else:
+        for d in days:
+            d["checked"] = False
+    return {"month": month, "today": timeutil.day_key(), "days": days}

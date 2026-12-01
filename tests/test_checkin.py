@@ -387,3 +387,38 @@ async def test_checkin_ticket_reward_tiers_validate_and_grant(client):
     assert (await client.request("/api/status", user=900))[1]["tickets"]["single"] == expected
     # 未登录访客无 tickets（返回 0）
     assert (await client.request("/api/status"))[1]["tickets"] == {"single": 0, "ten": 0, "hundred": 0}
+
+
+async def test_day_leaderboard_by_date_and_user_records(client):
+    await open_day(client)  # 测试时钟今天 = 2026-10-26
+    # 三个用户今天完成打卡
+    await complete(client, 1)
+    await complete(client, 2)
+    await complete(client, 3)
+
+    # 默认（今天）返回全部当日条目
+    code, board = await client.request("/api/leaderboard/day")
+    assert code == 200 and board["day"] == "2026-10-26" and board["total"] == 3
+    names = [row["username"] for row in board["leaderboard"]]
+    assert names == ["user1", "user2", "user3"]
+    assert board["leaderboard"][0]["rank"] == 1
+    assert board["leaderboard"][0]["user_id"] == "1"
+
+    # 指定日期：历史某天没有记录则返回空
+    code, empty = await client.request("/api/leaderboard/day?day=2020-01-01")
+    assert code == 200 and empty["total"] == 0 and empty["leaderboard"] == []
+
+    # 非法日期格式报错
+    code, _ = await client.request("/api/leaderboard/day?day=2026-13-40")
+    assert code == 400
+
+    # 点击用户名 → 该用户打卡记录
+    code, records = await client.request("/api/leaderboard/user?user_id=1")
+    assert code == 200 and records["user"]["username"] == "user1"
+    assert len(records["records"]) == 1
+    rec = records["records"][0]
+    assert rec["day"] == "2026-10-26" and rec["rank"] == 1 and rec["completed_at"]
+
+    # 非法 user_id 报错
+    code, _ = await client.request("/api/leaderboard/user?user_id=abc")
+    assert code == 400

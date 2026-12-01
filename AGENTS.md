@@ -70,7 +70,7 @@ scripts/               # deploy.sh / update-backend.sh / update-frontend.sh
 
 ## 数据表（sql/schema.sql 为准）
 
-`checkin_settings`(k/v JSON)、`days`、`visits`、`reviews`、`sessions`（首页打卡会话）、`entries`（打卡名次+奖励，UNIQUE(day,rank)）、`points_wallets`、`points_ledger`（UNIQUE(kind,reference) 幂等）、`practice_triggers`、`training_records`（独立训练，UNIQUE(user_id,round_id)）、`shop_products`、`shop_purchases`（UNIQUE(user_id,request_id)）、`donation_orders`、`donation_settlements`。
+`checkin_settings`(k/v JSON)、`days`、`visits`、`reviews`、`sessions`（首页打卡会话）、`entries`（打卡名次+奖励，UNIQUE(day,rank)）、`points_wallets`、`points_ledger`（UNIQUE(kind,reference) 幂等）、`practice_triggers`、`training_records`（独立训练，UNIQUE(user_id,round_id)）、`shop_products`、`shop_purchases`（UNIQUE(user_id,request_id)）、`donation_orders`、`donation_settlements`、`workday_calendar`（工作日/节假日日历，见下）、`bets`（押宝赌局，status: active/won/lost，claim_status: none/unclaimed/claimed，部分唯一索引 `bets_one_active` 保证每人仅一个 active）、`bet_pools`（个人奖池余额）。
 
 注意：`sessions`/`entries`/`reviews` 是复合主键，Tortoise 只能声明单列主键，**禁止对这类 Model 调 `instance.save()`**，一律 `filter(...).update()/create()`。旧的 `practice_completions` 表已废弃删除，被 `training_records` 取代。根目录 `checkin.db` 是旧 SQLite 遗留（已 .gitignore）。
 
@@ -78,7 +78,9 @@ scripts/               # deploy.sh / update-backend.sh / update-frontend.sh
 
 - **每日开放**：`days.opened_at` 为 NULL 即未开放；每日 `deadline`（默认 22:00）到点自动开放，也可 `POST /api/admin/open` 手动或 `POST /api/trigger/open`（X-Trigger-Token）或轮询 `condition_url` 返回 `{"open":true}` 提前开放。`tick()` 由 APScheduler 每 1 秒跑（`server.lifespan` 启动）。
 - **首页打卡**（`/`，固定三次手动）：`/api/session/start → /step → /complete`，每次间隔默认 8 秒（`min_step_seconds`）；提前推进/完成返回 429；>10 分钟未继续失效；完成时按名次写 `entries`（第 1–10/11–20/21–50 名默认 1000/500/100 积分，之后无名次奖励）；奖励 `reward_status` 需用户 `POST /api/claim` 主动领取并入钱包（幂等）。
-- **连续工作日加成**：首个连续工作日 0%，之后每多一天 +1%，上限 +100%；周末不增天也不中断；小数向下取整。见 `checkin._workday_streak/_apply_streak_bonus`。
+- **连续工作日加成**：首个连续工作日 0%，之后每多一天 +1%，上限 +100%；非工作日不增天也不中断；小数向下取整。见 `checkin._workday_streak/_apply_streak_bonus`。工作日判定统一走 `app/service/workdays.py`（见押宝）。
+- **押宝**（`/bet`，`app/service/betting.py`）：押本金 S（1–10000）赌接下来 N 个工作日连续打卡。档位默认 5天×1.1 / 10天×1.3 / 20天×2（`checkin_settings.bet_tiers`，万分比）。开赌即扣 S（`points_ledger kind='bet_stake'`）；**一人同时仅一个 active 赌局**（`bets_one_active` 部分唯一索引）。赢：`status='won'`+`claim_status='unclaimed'`，奖金**不直接入账**，用户 `POST /api/bets/<id>/claim` 领取时才入账 `kind='bet_payout'`（幂等），领取额 = `S×倍率 + min(赢利W, 个人奖池余额)`，领取时扣奖池。输：本金一半进 `bet_pools`，另一半销毁（本金已扣，不再动钱）。**取消**（`POST /api/bets/<id>/cancel`，仅 active 可取消）：返还一半本金、另一半进奖池，两半用整数精确拆分（返还 `stake//2`、进奖池 `stake - 返还`），**不四舍五入**、二者之和恒等于本金。结算由 `checkin.tick()` 每 60 秒调 `betting.settle_due()`：某应打卡工作日（`< 今天`）在 `entries` 缺失即判负，全部完成判赢，否则继续等。奖池与钱包分离，不进 `points_ledger`。页面命名：导航/标题主名「怡情」，副名「打卡杠杆」。
+- **工作日/节假日日历**（`app/service/workdays.py`）：数据源 timor.tech `GET {HOLIDAY_API_BASE}/year/{YYYY}/`（整年须加尾斜杠）。**每个自然日最多请求一次**（`checkin_settings.holiday_synced_day` 去重），拉当年+下一年，把节假日/补班日 `UPSERT workday_calendar`（`is_workday`：`holiday=true`→0、补班 `holiday=false`→1）。业务判定只读本地表；无记录日期回落 `weekday()<5`。`streak_leaderboard` 与 streak 加成均据此。`GET /api/checkin/calendar?month=YYYY-MM` 供个人中心月历翻页（登录补 `checked`）。
 - **独立练习**（`/practice`）：浏览器本地计时（`useLocalPractice.ts`），支持手动/自动、1–20 次、每次 2–10 秒，三阶段比例默认 45/40/15（可 0% 取消、可自定义三段文字，最多 24 字）。完成后 `POST /api/practice/records` 上传起止时间(ms)/次数/方式/间隔；服务端校验：开始≤1 小时、结束≤5 分钟、未来≤30 秒、总时长≥次数×间隔、区间不重叠、同 round_id 幂等/改内容拒绝。训练**不影响**打卡、积分、奖励，仅计入独立训练榜（每日榜+总榜，各前 50）。
 - **商店/自动发货**（`/shop`）：商品品类仅 `LDC`；兑换在写事务内校验个人/全站限购与当日 LDC 额度、扣积分、存 `pending` 订单并提交，再调 Credit `/lpay/distribute`。返回非空 `data.trade_no` 即成功；明确拒绝→退款(记 `shop_refund`)；超时/结果不明→`uncertain`。`catalog.check_delivery` 按 `out_trade_no` 向 Credit `GET /epay/api.php` 查询（`query_ldc_order`）：`status=1` 且单号/金额一致→`success` 并回填交易号；HTTP 404“订单不存在”且下单满 30 秒→`failed` 并退分（`MISSING_GRACE_SECONDS`）；其余（状态未知、查询出错）保持 `uncertain`、绝不自动退分。APScheduler 每 300 秒跑 `check_all_uncertain`；用户 `POST /api/shop/orders/<order_no>/check`（仅本人订单，同单 10 秒冷却）、管理员 `POST /api/admin/purchases/check` 与 `/<order_no>/check`（无需二级密码）可主动触发；人工对账 `reconcile` 作兜底。`request_id` 幂等。全站每日 LDC 额度由 `DAILY_LDC_LIMIT`（默认 800，0 停兑换，不影响积分）控制，按 `ldc_amount` 精确占用。
 - **商品品类与限时折扣**：后台「商店 → 上架商品」可建 `LDC` 商品，或 `TICKET` 抽卡券（`draw_count` 1/10/100，积分购买，不限购、不占 LDC 额度）。每个商品可开「限时折扣」：`promo_enabled` + `promo_bp`（1000–9900，8000=8 折）+ `promo_ends_at`（epoch 秒，须晚于当前；到点自动失效恢复原价；关闭即清空）。价格 `catalog.price_with_discount` 返回 `(原价, 实付, 称号折扣bp, 称号节省, 限时节省)`：先打限时折扣，再叠加用户称号折扣（乘法）；限时折扣的节省存 `shop_purchases.points_promo_saved`，**不计入**称号折扣每日节省上限 `DAILY_DISCOUNT_SAVE_CAP`。`GET /api/shop` 的商品带 `promo_active` 与按当前用户算好的 `price_now`，前端只展示。限时折扣生效时不再使用旧的 `special_discount_bp`（特价，无后台入口）。
@@ -100,7 +102,8 @@ scripts/               # deploy.sh / update-backend.sh / update-frontend.sh
 
 - 公开：`GET /health`、`GET /api/heartbeat`、`GET /api/icon?size=`、`GET /api/status`、`GET /api/leaderboard/streak`（连续打卡榜）、`GET /api/practice`、`GET /api/donations`、`GET /api/shop`(配置 OAuth 后需登录)
 - 认证：`GET /api/auth/linuxdo/start?next=`、`GET /api/auth/linuxdo/callback`、`GET /api/auth/logout`
-- 打卡/练习：`POST /api/visit`、`POST /api/session/start|step|complete`、`POST /api/claim`、`POST /api/practice/records`(须登录)
+- 打卡/练习：`POST /api/visit`、`POST /api/session/start|step|complete`、`POST /api/claim`、`GET /api/checkin/calendar?month=YYYY-MM`、`POST /api/practice/records`(须登录)
+- 押宝（须登录）：`GET /api/bets`、`POST /api/bets`（开赌 `{target_n,stake}`）、`POST /api/bets/<id>/claim`（领取已赢奖金）、`POST /api/bets/<id>/cancel`（取消进行中赌局，返还一半本金、另一半进奖池）
 - 商店/赞助：`POST /api/shop/purchase`、`POST /api/shop/orders/<order_no>/check`、`POST /api/donations/create`、`GET /api/payments/ldc/notify`(纯文本)
 - 管理（需管理员 Cookie）：`GET /api/admin`、`GET /api/admin/users?q=`、`POST /api/admin/open|settings|review|points/add|products|products/<id>/archive|purchases/<order_no>/reconcile|purchases/check|purchases/<order_no>/check`
 - 外部：`POST /api/trigger/open`
@@ -119,7 +122,7 @@ scripts/               # deploy.sh / update-backend.sh / update-frontend.sh
 
 ## 环境变量（见 .env.example）
 
-`HOST/PORT/APP_BASE_URL/FRONTEND_BASE_PATH/DATABASE_URL/SNOWFLAKE_WORKER_ID/APP_SECRET/ADMIN_USER_IDS/ADMIN_SECONDARY_PASSWORD/ADMIN_POINTS_PASSWORD_HASH/LINUXDO_CLIENT_ID/LINUXDO_CLIENT_SECRET/LINUXDO_REDIRECT_URI/LDC_DONATION_ENABLED/LDC_LIVE/LDC_API_BASE/LDC_CLIENT_ID/LDC_CLIENT_SECRET/DAILY_LDC_LIMIT/PAYMENT_LOG_PATH/CHECKIN_TRIGGER_TOKEN/CHECKIN_CONDITION_TOKEN`。
+`HOST/PORT/APP_BASE_URL/FRONTEND_BASE_PATH/DATABASE_URL/SNOWFLAKE_WORKER_ID/APP_SECRET/ADMIN_USER_IDS/ADMIN_SECONDARY_PASSWORD/ADMIN_POINTS_PASSWORD_HASH/LINUXDO_CLIENT_ID/LINUXDO_CLIENT_SECRET/LINUXDO_REDIRECT_URI/LDC_DONATION_ENABLED/LDC_LIVE/LDC_API_BASE/LDC_CLIENT_ID/LDC_CLIENT_SECRET/DAILY_LDC_LIMIT/PAYMENT_LOG_PATH/CHECKIN_TRIGGER_TOKEN/CHECKIN_CONDITION_TOKEN/HOLIDAY_API_BASE`。
 注意：`LDC_LIVE`（或旧名 `LDC_AUTO_DISPATCH`）控制真实发货，false 为模拟发货。
 
 ## 部署

@@ -61,6 +61,11 @@ const router = createRouter({
       },
     },
     {
+      path: '/bet',
+      component: () => import('../pages/BettingPage.vue'),
+      meta: { title: '怡情 · 提肛打卡', description: '打卡杠杆：押注积分赌连续工作日打卡，赢取倍率奖励。' },
+    },
+    {
       path: '/admin',
       component: () => import('../pages/AdminPage.vue'),
       meta: { title: '管理后台 · 提肛打卡', description: '' },

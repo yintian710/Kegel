@@ -130,6 +130,9 @@ class Settings:
 
     PAYMENT_LOG_PATH = _env("PAYMENT_LOG_PATH") or str(ROOT / "checkin.payments.jsonl")
 
+    # 节假日数据源（timor.tech），整年请求务必在年后加斜杠 /year/{Y}/。测试可指向 mock。
+    HOLIDAY_API_BASE = _env("HOLIDAY_API_BASE", "https://timor.tech/api/holiday").rstrip("/")
+
     @classmethod
     def oauth_ready(cls) -> bool:
         return bool(cls.LINUXDO_CLIENT_ID and cls.LINUXDO_CLIENT_SECRET)

@@ -46,6 +46,12 @@ export interface CheckinLeaderboardItem { rank: number | null; position: number;
 // 连续打卡榜：streak_days 为当前连续工作日数；done_today=今日已打卡（否则是上个工作日已打、连续仍有效）
 export interface StreakBoardItem { rank: number | null; position: number; skipped: boolean; username: string; streak_days: number; done_today: boolean }
 export interface StreakBoardData { day: string; items: StreakBoardItem[] }
+// 按日期查看的当日打卡榜（含 user_id，用于点击用户名弹窗）
+export interface DayBoardItem { rank: number | null; position: number; skipped: boolean; username: string; user_id: string; amount: number; reward_status: CheckinEntry['reward_status']; completed_at: string }
+export interface DayBoardData { day: string; total: number; leaderboard: DayBoardItem[] }
+// 某用户打卡记录（日期 / 名次 / 打卡时间）
+export interface UserCheckinRecord { day: string; rank: number; amount: number; reward_status: string; completed_at: string | null; steps: string[] }
+export interface UserCheckinRecordsData { user: { user_id: string; username: string }; records: UserCheckinRecord[] }
 
 export interface StatusData {
   user: User | null
@@ -315,8 +321,7 @@ export interface ReconcileData { order: Purchase }
 
 async function get<T>(url: string, config?: RequestConfig): Promise<T> {
   return (await http.get<T>(url, config)).data
-}
-async function post<T>(url: string, body: unknown, config?: RequestConfig): Promise<T> {
+}async function post<T>(url: string, body: unknown, config?: RequestConfig): Promise<T> {
   return (await http.post<T>(url, body, config)).data
 }
 
@@ -329,8 +334,45 @@ export const session = {
 }
 export const leaderboard = {
   streak: (config?: RequestConfig) => get<StreakBoardData>('/leaderboard/streak', config),
+  day: (day?: string, config?: RequestConfig) => get<DayBoardData>('/leaderboard/day', { ...config, params: { ...config?.params, ...(day ? { day } : {}) } }),
+  userRecords: (userId: string, config?: RequestConfig) => get<UserCheckinRecordsData>('/leaderboard/user', { ...config, params: { ...config?.params, user_id: userId } }),
 }
 export const claim = (config?: RequestConfig) => post<ClaimData>('/claim', {}, config)
+
+export interface BetTier { days: number; multiplier_bp: number }
+export interface BetProgress { done: number; total: number; remaining: number }
+export interface BetItem {
+  id: string
+  username: string
+  stake: number
+  target_n: number
+  multiplier_bp: number
+  start_day: string
+  deadline_day: string
+  status: 'active' | 'won' | 'lost' | 'cancelled'
+  claim_status: 'none' | 'unclaimed' | 'claimed'
+  pending_payout: number
+  payout: number
+  created_at: string
+  settled_at: string | null
+  progress?: BetProgress
+}
+export interface BetsData { pool: number; tiers: BetTier[]; stake_max: number; active: BetItem | null; items: BetItem[] }
+export interface OpenBetData { bet: BetItem; wallet: Wallet }
+export interface ClaimBetData { bet: BetItem; wallet: Wallet; claimed: number }
+export interface CancelBetData { bet: BetItem; wallet: Wallet; refund: number; pool_add: number }
+export const bets = {
+  get: (config?: RequestConfig) => get<BetsData>('/bets', config),
+  open: (input: { target_n: number; stake: number }, config?: RequestConfig) => post<OpenBetData>('/bets', input, config),
+  claim: (id: string, config?: RequestConfig) => post<ClaimBetData>(`/bets/${encodeURIComponent(id)}/claim`, {}, config),
+  cancel: (id: string, config?: RequestConfig) => post<CancelBetData>(`/bets/${encodeURIComponent(id)}/cancel`, {}, config),
+}
+
+export interface CalendarDay { day: string; weekday: number; is_workday: boolean; holiday_name: string; is_today: boolean; checked: boolean }
+export interface CalendarData { month: string; today: string; days: CalendarDay[] }
+export const checkinCalendar = (month: string, config?: RequestConfig) =>
+  get<CalendarData>('/checkin/calendar', { ...config, params: { ...config?.params, month } })
+
 export const practice = {
   get: (config?: RequestConfig) => get<PracticeData>('/practice', config),
   upload: (input: PracticeUploadInput, config?: RequestConfig) => post<PracticeUploadData>('/practice/records', input, config),
@@ -386,7 +428,7 @@ export const admin = {
 // 与 http.ts 一致的 API 前缀；子路径部署（如测试环境 /box）用 VITE_API_BASE=/box/api 覆盖。
 export const API_BASE = (import.meta.env.VITE_API_BASE || '/api').replace(/\/$/, '')
 
-const LOGIN_PATHS: Record<string, true> = { '/': true, '/practice': true, '/shop': true, '/titles': true, '/donate': true, '/admin': true }
+const LOGIN_PATHS: Record<string, true> = { '/': true, '/practice': true, '/shop': true, '/bet': true, '/titles': true, '/donate': true, '/admin': true }
 export function loginUrl(next = '/'): string {
   const safeNext = LOGIN_PATHS[next] ? next : '/'
   return `${API_BASE}/auth/linuxdo/start?${new URLSearchParams({ next: safeNext })}`

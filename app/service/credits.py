@@ -99,6 +99,18 @@ async def grant_points(user: dict, amount: Any, reference: str, now: float) -> d
     return await fetch_one("SELECT * FROM points_ledger WHERE kind='admin_credit' AND reference=$1", reference)
 
 
+async def credit_bet(user: dict, amount: int, kind: str, reference: str, now: float) -> None:
+    """押宝相关入账（领奖等），幂等 reference。amount 必须为正整数。"""
+    if type(amount) is not int or amount <= 0:
+        raise ValueError("入账积分必须是正整数")
+    existing = await fetch_one("SELECT user_id,delta FROM points_ledger WHERE kind=$1 AND reference=$2", kind, reference)
+    if existing:
+        if existing["user_id"] != user["id"] or existing["delta"] != amount:
+            raise RuntimeError("积分流水与押宝记录不一致")
+        return
+    await _credit(user, amount, kind, reference, now)
+
+
 async def ledger_view(user_id: str) -> list[dict]:
     rows = await fetch("SELECT id,kind,reference,delta,balance_after,created_at FROM points_ledger "
                        "WHERE user_id=$1 ORDER BY id DESC LIMIT 100", user_id)

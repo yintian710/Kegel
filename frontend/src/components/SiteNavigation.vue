@@ -39,6 +39,7 @@ const pages = [
   { path: '/', label: '首页', icon: '🏠' },
   { path: '/practice', label: '练习', icon: '⚡' },
   { path: '/shop', label: '商城', icon: '🛍️' },
+  { path: '/bet', label: '怡情', icon: '🎲' },
   { path: '/titles', label: '称号', icon: '👑' },
   { path: '/leaderboard', label: '排行榜', icon: '🏆' },
 ] as const

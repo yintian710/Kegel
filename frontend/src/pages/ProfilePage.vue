@@ -1,12 +1,10 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { RouterLink } from 'vue-router'
-import { status as getStatus, titles as titlesApi, type StatusData, type TitleData } from '../api'
+import { checkinCalendar, status as getStatus, titles as titlesApi, type CalendarDay, type StatusData, type TitleData } from '../api'
 import { useBodyAttributes } from '../composables/useBodyAttributes'
-import { useIdentity } from '../composables/useIdentity'
 
 useBodyAttributes({})
-const identity = useIdentity()
 const statusData = ref<StatusData | null>(null)
 const titlesData = ref<TitleData | null>(null)
 const loading = ref(false)
@@ -41,6 +39,47 @@ const weekDays = [
   { name: '六', done: false },
   { name: '日', done: false },
 ]
+
+// ── 打卡与日历：按月翻页 ──────────────────────────────────────────────
+const calendarMonth = ref(new Date().toISOString().slice(0, 7))
+const calendarDays = ref<CalendarDay[]>([])
+const calendarLoading = ref(false)
+
+const monthLabel = computed(() => {
+  const [y, m] = calendarMonth.value.split('-')
+  return `${y} 年 ${Number(m)} 月`
+})
+
+const WEEKDAY_HEAD = ['一', '二', '三', '四', '五', '六', '日']
+// 计算首日前的留空格数（周一为一周起点）
+const calendarLeading = computed(() => {
+  const first = calendarDays.value[0]
+  if (!first) return 0
+  return first.weekday - 1
+})
+
+async function loadCalendar(): Promise<void> {
+  calendarLoading.value = true
+  try {
+    const res = await checkinCalendar(calendarMonth.value)
+    calendarDays.value = res.days
+  } catch {
+    calendarDays.value = []
+  } finally {
+    calendarLoading.value = false
+  }
+}
+
+function shiftMonth(delta: number): void {
+  const parts = calendarMonth.value.split('-')
+  const y = Number(parts[0])
+  const m = Number(parts[1])
+  const d = new Date(y, m - 1 + delta, 1)
+  calendarMonth.value = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`
+}
+
+watch(calendarMonth, () => { if (profileTab.value === 'checkin') void loadCalendar() })
+watch(profileTab, (tab) => { if (tab === 'checkin' && !calendarDays.value.length) void loadCalendar() })
 
 function openSettingsModal(): void {
   const el = document.getElementById('practicePreferences') as HTMLDetailsElement | null
@@ -131,6 +170,7 @@ onMounted(() => {
 
       <!-- 右侧内容面板 (Screen 6 右侧) -->
       <div class="profile-content-panel">
+        <template v-if="profileTab === 'assets'">
         <!-- 打卡概览 -->
         <div class="profile-card checkin-overview-card">
           <div class="p-card-header">
@@ -246,6 +286,51 @@ onMounted(() => {
             </RouterLink>
           </div>
         </div>
+        </template>
+
+        <!-- 打卡与日历：按月翻页 -->
+        <template v-else-if="profileTab === 'checkin'">
+          <div class="profile-card calendar-card">
+            <div class="cal-main">
+              <div class="p-card-header calendar-header">
+                <h2 class="p-card-title">打卡与日历</h2>
+              </div>
+
+              <div class="cal-legend">
+                <span class="legend-item"><i class="dot dot-done"></i>已打卡</span>
+                <span class="legend-item"><i class="dot dot-work"></i>工作日</span>
+                <span class="legend-item"><i class="dot dot-holiday"></i>休息/节假日</span>
+              </div>
+
+              <div class="cal-grid">
+                <div v-for="w in WEEKDAY_HEAD" :key="'h' + w" class="cal-weekday">{{ w }}</div>
+                <div v-for="n in calendarLeading" :key="'pad' + n" class="cal-cell is-empty"></div>
+                <div
+                  v-for="d in calendarDays"
+                  :key="d.day"
+                  class="cal-cell"
+                  :class="{
+                    'is-today': d.is_today,
+                    'is-checked': d.checked,
+                    'is-rest': !d.is_workday,
+                  }"
+                  :title="d.holiday_name || (d.is_workday ? '工作日' : '休息')"
+                >
+                  <span class="cal-daynum">{{ Number(d.day.slice(8)) }}</span>
+                  <span v-if="d.checked" class="cal-check">✓</span>
+                  <span v-else-if="d.holiday_name" class="cal-holiday">{{ d.holiday_name }}</span>
+                </div>
+              </div>
+              <div v-if="calendarLoading" class="cal-loading">加载中…</div>
+            </div>
+
+            <div class="calendar-nav">
+              <button type="button" class="cal-nav-btn" @click="shiftMonth(-1)">‹</button>
+              <span class="cal-month-label">{{ monthLabel }}</span>
+              <button type="button" class="cal-nav-btn" @click="shiftMonth(1)">›</button>
+            </div>
+          </div>
+        </template>
       </div>
     </section>
   </main>
@@ -646,5 +731,46 @@ onMounted(() => {
   .punch-stats-summary-row {
     grid-template-columns: 1fr;
   }
+}
+
+/* ── 打卡与日历年历 ─────────────────────────────────────────── */
+.calendar-card { padding: 20px 22px; display: flex; align-items: center; gap: 24px; }
+.cal-main { flex: 1 1 auto; min-width: 0; }
+.calendar-header { display: flex; align-items: center; justify-content: space-between; }
+.calendar-nav { display: flex; align-items: center; gap: 10px; flex: 0 0 auto; align-self: center; }
+.cal-nav-btn {
+  width: 32px; height: 32px; border-radius: 8px; border: 1px solid #e2ecea;
+  background: #f8fbfa; color: #0f766e; font-size: 18px; line-height: 1; cursor: pointer;
+  transition: all .15s;
+}
+.cal-nav-btn:hover { background: #e6f6f3; border-color: #99f6e4; }
+.cal-month-label { font-size: 15px; font-weight: 700; color: #134e4a; min-width: 110px; text-align: center; }
+.cal-legend { display: flex; gap: 16px; margin: 6px 0 16px; flex-wrap: wrap; }
+.legend-item { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: #6b7c7a; }
+.dot { width: 10px; height: 10px; border-radius: 3px; display: inline-block; }
+.dot-done { background: #14b8a6; }
+.dot-work { background: #e2ecea; }
+.dot-holiday { background: #fde8e8; }
+.cal-grid { display: grid; grid-template-columns: repeat(7, 1fr); gap: 6px; max-width: 560px; }
+.cal-weekday { text-align: center; font-size: 12px; color: #9aa8a6; padding-bottom: 4px; font-weight: 600; }
+.cal-cell {
+  min-height: 42px; border-radius: 8px; border: 1px solid #eef4f3;
+  background: #fff; display: flex; flex-direction: column; align-items: center; justify-content: center;
+  gap: 1px; position: relative; padding: 4px;
+}
+.cal-cell.is-empty { border: none; background: transparent; }
+.cal-cell.is-rest { background: #fbf7f7; }
+.cal-cell.is-checked { background: rgba(20, 184, 166, 0.12); border-color: #5eead4; }
+.cal-cell.is-today { box-shadow: 0 0 0 2px #0d9488 inset; }
+.cal-daynum { font-size: 14px; font-weight: 600; color: #374151; font-variant-numeric: tabular-nums; }
+.cal-cell.is-rest .cal-daynum { color: #b3b3b3; }
+.cal-check { font-size: 12px; color: #0d9488; font-weight: 800; }
+.cal-holiday { font-size: 9px; color: #ef6461; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cal-loading { text-align: center; color: #9aa8a6; font-size: 13px; padding: 12px; }
+@media (max-width: 560px) {
+  .calendar-card { flex-direction: column; align-items: stretch; gap: 12px; }
+  .calendar-nav { align-self: flex-start; }
+  .cal-cell { min-height: 38px; }
+  .cal-daynum { font-size: 12px; }
 }
 </style>

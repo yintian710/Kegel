@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
-import { status as getStatus, practice as practiceApi, leaderboard as leaderboardApi, titles as titlesApi, type PracticeData, type StatusData, type StreakBoardData, type TitleLeaderboardData } from '../api'
+import { status as getStatus, practice as practiceApi, leaderboard as leaderboardApi, titles as titlesApi, type DayBoardData, type PracticeData, type StatusData, type StreakBoardData, type TitleLeaderboardData, type UserCheckinRecordsData } from '../api'
 import ScrollTable from '../components/ScrollTable.vue'
 import { useBodyAttributes } from '../composables/useBodyAttributes'
 import { useIdentity } from '../composables/useIdentity'
@@ -23,6 +23,23 @@ const rarityStyle: Record<string, { color: string; bg: string }> = {
   N: { color: '#6b7280', bg: '#f3f4f6' },
 }
 
+// 今日打卡榜：支持按日期查看
+const dayBoard = ref<DayBoardData | null>(null)
+const dayLoading = ref(false)
+const selectedDay = ref('')  // 空 = 今天（服务端默认）
+
+// 点击用户名的打卡记录弹窗
+const userDialogOpen = ref(false)
+const userDialogName = ref('')
+const userRecords = ref<UserCheckinRecordsData | null>(null)
+const userRecordsLoading = ref(false)
+const userRecordsError = ref('')
+const expandedDay = ref<string | null>(null)
+
+function toggleRecordDay(day: string): void {
+  expandedDay.value = expandedDay.value === day ? null : day
+}
+
 async function loadTitles(): Promise<void> {
   if (titleLoading.value) return
   titleLoading.value = true
@@ -33,22 +50,65 @@ async function loadTitles(): Promise<void> {
   }
 }
 
+async function loadDay(day?: string): Promise<void> {
+  dayLoading.value = true
+  try {
+    dayBoard.value = await leaderboardApi.day(day || undefined)
+  } finally {
+    dayLoading.value = false
+  }
+}
+
+function onDayChange(event: Event): void {
+  const value = (event.target as HTMLInputElement).value
+  selectedDay.value = value
+  void loadDay(value)
+}
+
+function resetToToday(): void {
+  selectedDay.value = ''
+  void loadDay()
+}
+
 function selectTab(tab: 'today' | 'streak' | 'total' | 'titles'): void {
   activeTab.value = tab
   if (tab === 'titles' && !titleBoard.value) void loadTitles()
 }
 
+async function openUser(userId: string, username: string): Promise<void> {
+  if (!userId) return
+  userDialogOpen.value = true
+  userDialogName.value = username
+  userRecords.value = null
+  userRecordsError.value = ''
+  expandedDay.value = null
+  userRecordsLoading.value = true
+  try {
+    userRecords.value = await leaderboardApi.userRecords(userId)
+  } catch (err) {
+    userRecordsError.value = err instanceof Error ? err.message : '加载失败'
+  } finally {
+    userRecordsLoading.value = false
+  }
+}
+
+function closeUser(): void {
+  userDialogOpen.value = false
+}
+
 async function loadData(): Promise<void> {
   loading.value = true
   try {
-    const [sData, pData, kData] = await Promise.all([
+    const [sData, pData, kData, dData] = await Promise.all([
       getStatus(),
       practiceApi.get().catch(() => null),
       leaderboardApi.streak().catch(() => null),
+      leaderboardApi.day().catch(() => null),
     ])
     statusData.value = sData
     practiceData.value = pData
     streakData.value = kData
+    dayBoard.value = dData
   } finally {
     loading.value = false
   }
@@ -63,7 +123,8 @@ const streakDays = computed(() => statusData.value?.streak_days ?? myEntry.value
 const walletBalance = computed(() => statusData.value?.wallet?.balance ?? 0)
 const myName = computed(() => statusData.value?.user?.username)
 
-const todayList = computed(() => statusData.value?.leaderboard || [])
+const todayList = computed(() => dayBoard.value?.leaderboard || [])
+const viewingToday = computed(() => !selectedDay.value || selectedDay.value === dayBoard.value?.day)
 const streakList = computed(() => streakData.value?.items || [])
 const totalList = computed(() => practiceData.value?.total_leaderboard || [])
 // 今日榜的「连续打卡」列取自连续榜的真实天数；不在连续榜（前 50）内的显示 —
@@ -75,10 +136,19 @@ function formatTime(isoStr: string | null | undefined): string {
   return Number.isNaN(date.getTime()) ? '—' : date.toTimeString().slice(0, 8)
 }
 
+function formatDateTime(isoStr: string | null | undefined): string {
+  if (!isoStr) return '—'
+  const date = new Date(isoStr)
+  return Number.isNaN(date.getTime()) ? isoStr : date.toLocaleString('zh-CN', { hour12: false })
+}
+
+const today = new Date().toISOString().slice(0, 10)
+
 onMounted(() => {
   void loadData()
 })
 </script>
+
 
 <template>
   <main class="leaderboard-page-wrap">
@@ -133,6 +203,14 @@ onMounted(() => {
     <section class="lb-content-grid">
       <!-- 左侧数据表格 -->
       <div class="lb-table-card">
+        <!-- 今日打卡榜：日期选择 -->
+        <div v-if="activeTab === 'today'" class="lb-day-toolbar">
+          <span class="lb-day-label">选择日期</span>
+          <input type="date" class="lb-date-input" :value="selectedDay || dayBoard?.day || today" :max="today" @change="onDayChange" />
+          <button v-if="selectedDay" type="button" class="lb-back-today" @click="resetToToday">回到今天</button>
+          <span v-if="dayLoading" class="lb-day-loading">加载中…</span>
+          <span v-else-if="!viewingToday" class="lb-day-note">正在查看 {{ dayBoard?.day }} 的历史榜单</span>
+        </div>
         <ScrollTable :min-rows="6" :max-rows="10" :row-height="60">
           <!-- 今日打卡榜 -->
           <table v-if="activeTab === 'today'" class="lb-table">
@@ -147,7 +225,7 @@ onMounted(() => {
             </thead>
             <tbody>
               <tr v-if="!todayList.length">
-                <td colspan="5" class="table-empty">今日打卡榜暂无数据，快来做第一个打卡登顶的人吧！</td>
+                <td colspan="5" class="table-empty">{{ viewingToday ? '今日打卡榜暂无数据，快来做第一个打卡登顶的人吧！' : '该日期暂无打卡记录。' }}</td>
               </tr>
               <tr
                 v-for="item in todayList"
@@ -169,8 +247,10 @@ onMounted(() => {
                 </td>
                 <td>
                   <div class="user-cell">
-                    <div class="user-avatar-sm">{{ item.username.slice(0, 1).toUpperCase() }}</div>
-                    <span class="user-name">@{{ item.username }}</span>
+                    <button type="button" class="user-name-btn" :title="`查看 @${item.username} 的打卡记录`" @click="openUser(item.user_id, item.username)">
+                      <div class="user-avatar-sm">{{ item.username.slice(0, 1).toUpperCase() }}</div>
+                      <span class="user-name">@{{ item.username }}</span>
+                    </button>
                     <span v-if="item.username === myName" class="me-badge">你</span>
                     <span v-if="item.skipped" class="skipped-badge">不计排名</span>
                   </div>
@@ -377,6 +457,63 @@ onMounted(() => {
         </div>
       </aside>
     </section>
+
+    <!-- 用户打卡记录弹窗 -->
+    <div v-if="userDialogOpen" class="lb-modal-mask" @click.self="closeUser">
+      <div class="lb-modal" role="dialog" aria-modal="true">
+        <div class="lb-modal-head">
+          <div class="lb-modal-title-group">
+            <h2 class="lb-modal-title">打卡记录</h2>
+            <p class="lb-modal-sub">
+              <b>@{{ userRecords?.user.username || userDialogName }}</b>
+              <span v-if="userRecords?.user.user_id" class="lb-modal-id">ID {{ userRecords.user.user_id }}</span>
+            </p>
+          </div>
+          <button type="button" class="lb-modal-close" aria-label="关闭" @click="closeUser">✕</button>
+        </div>
+        <div class="lb-modal-body">
+          <p v-if="userRecordsLoading" class="lb-modal-empty">加载中…</p>
+          <p v-else-if="userRecordsError" class="lb-modal-error">{{ userRecordsError }}</p>
+          <p v-else-if="!userRecords?.records.length" class="lb-modal-empty">该用户暂无打卡记录。</p>
+          <div v-else class="lb-modal-tablewrap">
+            <table class="lb-table lb-record-table">
+              <thead>
+                <tr>
+                  <th>日期</th>
+                  <th style="width:90px">名次</th>
+                  <th style="text-align:right">打卡时间</th>
+                </tr>
+              </thead>
+              <tbody>
+                <template v-for="rec in userRecords.records" :key="rec.day">
+                  <tr class="lb-record-row" @click="toggleRecordDay(rec.day)">
+                    <td class="nowrap">
+                      <span class="lb-rec-chevron" :class="{ on: expandedDay === rec.day }">›</span>
+                      {{ rec.day }}
+                    </td>
+                    <td>
+                      <span class="rank-num">#{{ rec.rank }}</span>
+                    </td>
+                    <td style="text-align:right" class="text-dim">{{ formatDateTime(rec.completed_at) }}</td>
+                  </tr>
+                  <tr v-if="expandedDay === rec.day" :key="`${rec.day}-x`" class="lb-record-sub">
+                    <td colspan="3">
+                      <div v-if="rec.steps.length" class="lb-steps">
+                        <span v-for="(s, i) in rec.steps" :key="i" class="lb-step-pill">第 {{ i + 1 }} 次 · {{ formatTime(s) }}</span>
+                      </div>
+                      <p v-else class="text-dim" style="margin: 0">该日未记录逐次时间，完成时间：{{ formatDateTime(rec.completed_at) }}</p>
+                    </td>
+                  </tr>
+                </template>
+              </tbody>
+            </table>
+          </div>
+        </div>
+        <div class="lb-modal-foot">
+          <button type="button" class="lb-modal-btn" @click="closeUser">关闭</button>
+        </div>
+      </div>
+    </div>
   </main>
 </template>
 
@@ -691,5 +828,249 @@ onMounted(() => {
 .lb-titles-table th,
 .lb-titles-table td {
   white-space: nowrap;
+}
+
+/* 今日打卡榜日期工具栏 */
+.lb-day-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 14px;
+  padding-bottom: 14px;
+  border-bottom: 1px solid var(--border-light);
+}
+
+.lb-day-label {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+
+.lb-date-input {
+  padding: 6px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--bg-subtle);
+  color: var(--text-main);
+  font-size: 13px;
+  font-family: inherit;
+  cursor: pointer;
+}
+
+.lb-date-input:focus {
+  outline: none;
+  border-color: var(--primary);
+}
+
+.lb-back-today {
+  padding: 6px 12px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--primary-border);
+  background: var(--primary-light);
+  color: var(--primary);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.2s ease;
+}
+
+.lb-back-today:hover {
+  background: var(--primary);
+  color: #ffffff;
+}
+
+.lb-day-loading {
+  font-size: 12px;
+  color: var(--text-dim);
+}
+
+.lb-day-note {
+  font-size: 12px;
+  color: var(--text-dim);
+}
+
+/* 可点击用户名 */
+.user-name-btn {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0;
+  border: none;
+  background: transparent;
+  cursor: pointer;
+  font: inherit;
+  color: inherit;
+  border-radius: var(--radius-sm);
+  transition: opacity 0.15s ease;
+}
+
+.user-name-btn:hover .user-name {
+  color: var(--primary);
+  text-decoration: underline;
+}
+
+/* 用户打卡记录弹窗 */
+.lb-modal-mask {
+  position: fixed;
+  inset: 0;
+  background: rgba(15, 23, 42, 0.45);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  z-index: 1000;
+}
+
+.lb-modal {
+  width: 100%;
+  max-width: 480px;
+  max-height: 82vh;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg-card);
+  border-radius: var(--radius);
+  border: 1px solid var(--border);
+  box-shadow: var(--shadow-card);
+  overflow: hidden;
+}
+
+.lb-modal-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 18px 20px;
+  border-bottom: 1px solid var(--border-light);
+}
+
+.lb-modal-title {
+  font-size: 17px;
+  font-weight: 700;
+  margin: 0;
+  color: var(--text-main);
+}
+
+.lb-modal-sub {
+  margin: 4px 0 0;
+  font-size: 13px;
+  color: var(--text-muted);
+}
+
+.lb-modal-id {
+  margin-left: 6px;
+  color: var(--text-dim);
+  font-size: 12px;
+}
+
+.lb-modal-close {
+  border: none;
+  background: var(--bg-subtle);
+  color: var(--text-muted);
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  cursor: pointer;
+  font-size: 13px;
+  line-height: 1;
+  flex-shrink: 0;
+}
+
+.lb-modal-close:hover {
+  background: var(--border);
+  color: var(--text-main);
+}
+
+.lb-modal-body {
+  padding: 8px 20px;
+  overflow-y: auto;
+}
+
+.lb-modal-empty,
+.lb-modal-error {
+  padding: 32px 0;
+  text-align: center;
+  color: var(--text-dim);
+  font-size: 13px;
+}
+
+.lb-modal-error {
+  color: var(--danger, #dc2626);
+}
+
+.lb-modal-tablewrap {
+  overflow-x: auto;
+}
+
+.lb-record-table th,
+.lb-record-table td {
+  white-space: nowrap;
+}
+
+.lb-record-table td {
+  padding: 10px 8px;
+}
+
+/* 可展开的打卡记录行 */
+.lb-record-row {
+  cursor: pointer;
+}
+
+.lb-record-row:hover {
+  background: var(--bg-subtle);
+}
+
+.lb-rec-chevron {
+  display: inline-block;
+  margin-right: 6px;
+  color: var(--text-dim);
+  transition: transform 0.15s ease;
+}
+
+.lb-rec-chevron.on {
+  transform: rotate(90deg);
+  color: var(--primary);
+}
+
+.lb-record-sub > td {
+  background: var(--bg-subtle);
+  padding: 10px 14px;
+}
+
+.lb-steps {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.lb-step-pill {
+  padding: 3px 10px;
+  border-radius: var(--radius-pill);
+  background: var(--primary-light);
+  color: var(--primary);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.lb-modal-foot {
+  display: flex;
+  justify-content: flex-end;
+  padding: 14px 20px;
+  border-top: 1px solid var(--border-light);
+}
+
+.lb-modal-btn {
+  padding: 8px 20px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--bg-subtle);
+  color: var(--text-main);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.lb-modal-btn:hover {
+  background: var(--border);
 }
 </style>

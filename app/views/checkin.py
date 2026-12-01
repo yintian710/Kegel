@@ -15,6 +15,21 @@ async def streak_leaderboard():
     return good(await checkin.streak_leaderboard(timeutil.day_key()))
 
 
+@router.get("/leaderboard/day")
+async def day_leaderboard(day: str = ""):
+    return good(await checkin.day_leaderboard(day))
+
+
+@router.get("/leaderboard/user")
+async def user_checkin_records(user_id: str = "", limit: int = 200):
+    return good(await checkin.user_checkin_records(user_id, limit))
+
+
+@router.get("/checkin/calendar")
+async def calendar(request: Request, month: str = ""):
+    return good(await checkin.calendar_view(current_user(request), month or timeutil.day_key()[:7]))
+
+
 @router.get("/status")
 async def status(request: Request):
     user = current_user(request)

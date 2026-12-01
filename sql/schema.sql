@@ -281,3 +281,40 @@ ALTER TABLE shop_purchases ADD COLUMN IF NOT EXISTS draw_count INTEGER NOT NULL 
 ALTER TABLE shop_purchases ADD COLUMN IF NOT EXISTS points_cost_original BIGINT;
 ALTER TABLE shop_purchases ADD COLUMN IF NOT EXISTS points_discount_bp INTEGER NOT NULL DEFAULT 10000;
 ALTER TABLE shop_purchases ADD COLUMN IF NOT EXISTS points_discount_saved BIGINT NOT NULL DEFAULT 0;
+
+-- ── 押宝（betting）──────────────────────────────────────────────────────────
+-- 工作日/节假日日历（timor.tech 每日拉取一次后落库；无记录日期读取时回落周末规则）
+CREATE TABLE IF NOT EXISTS workday_calendar (
+    day        TEXT PRIMARY KEY,
+    is_workday INTEGER NOT NULL,
+    note       TEXT NOT NULL DEFAULT '',
+    source     TEXT NOT NULL DEFAULT 'timor'
+);
+
+-- 押宝赌局
+CREATE TABLE IF NOT EXISTS bets (
+    id             BIGINT PRIMARY KEY,
+    user_id        TEXT NOT NULL,
+    username       TEXT NOT NULL,
+    stake          BIGINT NOT NULL CHECK (stake > 0),
+    target_n       INTEGER NOT NULL CHECK (target_n > 0),
+    multiplier_bp  INTEGER NOT NULL CHECK (multiplier_bp >= 10000),
+    start_day      TEXT NOT NULL,
+    deadline_day   TEXT NOT NULL,
+    status         TEXT NOT NULL CHECK (status IN ('active','won','lost','cancelled')),
+    claim_status   TEXT NOT NULL DEFAULT 'none' CHECK (claim_status IN ('none','unclaimed','claimed')),
+    pending_payout BIGINT NOT NULL DEFAULT 0,
+    payout         BIGINT NOT NULL DEFAULT 0,
+    created_at     DOUBLE PRECISION NOT NULL,
+    settled_at     DOUBLE PRECISION
+);
+CREATE INDEX IF NOT EXISTS bets_user ON bets(user_id, status);
+CREATE UNIQUE INDEX IF NOT EXISTS bets_one_active ON bets(user_id) WHERE status = 'active';
+
+-- 个人奖池（失败本金一半累积，赢钱时按赢利额返还）
+CREATE TABLE IF NOT EXISTS bet_pools (
+    user_id    TEXT PRIMARY KEY,
+    username   TEXT NOT NULL DEFAULT '',
+    balance    BIGINT NOT NULL DEFAULT 0 CHECK (balance >= 0),
+    updated_at DOUBLE PRECISION NOT NULL
+);
