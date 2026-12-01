@@ -456,18 +456,18 @@ async def test_today_checked_keeps_active(client):
     assert row["status"] == "active"  # 还有后续工作日未到，继续
 
 
-async def test_active_bets_board(client):
-    """线上赌局榜：列出所有进行中的赌局与进度，按完成数降序；不含已结算。"""
-    # A 完成 2 天、B 完成 1 天、C 未开始；再来一个 D 已取消（不应出现）
-    await seed_wallet(70, 20000)
-    await seed_wallet(71, 20000)
-    await seed_wallet(72, 20000)
-    await seed_wallet(73, 20000)
-    cA, rA = await client.request("/api/bets", {"target_n": 10, "stake": 100}, user=70)
-    cB, rB = await client.request("/api/bets", {"target_n": 5, "stake": 100}, user=71)
-    cC, rC = await client.request("/api/bets", {"target_n": 5, "stake": 100}, user=72)
-    cD, rD = await client.request("/api/bets", {"target_n": 5, "stake": 100}, user=73)
+async def test_board_only_opted_in_grouped_by_status(client):
+    """线上赌局榜：只含勾选参与的赌局，按状态分组；未勾选不出现；已结算/取消仍保留展示。"""
+    for u in (70, 71, 72, 73, 74):
+        await seed_wallet(u, 20000)
+    # A 勾选、10天、完成2天（active）；B 勾选、5天、完成1天（active）
+    cA, rA = await client.request("/api/bets", {"target_n": 10, "stake": 100, "board_opt_in": True}, user=70)
+    cB, rB = await client.request("/api/bets", {"target_n": 5, "stake": 100, "board_opt_in": True}, user=71)
+    # C 勾选但未开始（active）；D 勾选后取消（cancelled 仍展示）；E 未勾选（不出现）
+    cC, rC = await client.request("/api/bets", {"target_n": 5, "stake": 100, "board_opt_in": True}, user=72)
+    cD, rD = await client.request("/api/bets", {"target_n": 5, "stake": 100, "board_opt_in": True}, user=73)
     await client.request(f"/api/bets/{rD['bet']['id']}/cancel", {}, user=73)
+    cE, rE = await client.request("/api/bets", {"target_n": 5, "stake": 100, "board_opt_in": False}, user=74)
     # A 完成 2 天，B 完成 1 天
     start = date.fromisoformat(rA["bet"]["start_day"])
     d = start
@@ -476,36 +476,46 @@ async def test_active_bets_board(client):
             d += timedelta(days=1)
         await complete_day(70, d.isoformat(), rank=k + 1)
         d += timedelta(days=1)
-    await complete_day(71, start.isoformat(), rank=50)  # 与 A 错开 rank，避免 UNIQUE(day,rank) 冲突
+    await complete_day(71, start.isoformat(), rank=50)
 
     code, board = await client.request("/api/bets/board", None, user=70)
     assert code == 200, board
-    ids = [b["id"] for b in board["items"]]
-    assert rD["bet"]["id"] not in ids  # 已取消不出现
-    assert set(ids) == {rA["bet"]["id"], rB["bet"]["id"], rC["bet"]["id"]}
-    # 按完成数降序：A(2) > B(1) > C(0)
-    assert ids[0] == rA["bet"]["id"]
-    assert ids[1] == rB["bet"]["id"]
-    assert board["items"][0]["progress"]["done"] == 2
-    assert board["items"][1]["progress"]["done"] == 1
-    assert board["items"][2]["progress"]["done"] == 0
+    active_ids = [b["id"] for b in board["groups"]["active"]]
+    cancelled_ids = [b["id"] for b in board["groups"]["cancelled"]]
+    all_ids = active_ids + cancelled_ids
+    assert rE["bet"]["id"] not in all_ids  # 未勾选不出现
+    assert set(active_ids) == {rA["bet"]["id"], rB["bet"]["id"], rC["bet"]["id"]}
+    assert cancelled_ids == [rD["bet"]["id"]]  # 已取消仍展示
+    # active 按完成数降序：A(2) > B(1) > C(0)
+    assert active_ids[0] == rA["bet"]["id"]
+    assert board["groups"]["active"][0]["progress"]["done"] == 2
+    assert board["total"] == 4  # A B C active + D cancelled
     # 未登录 401
     assert (await client.request("/api/bets/board", None))[0] == 401
 
 
-async def test_motto_saved_and_shown_in_board(client):
-    """押注宣言：开赌带 motto，bet 与线上赌局榜都能看到；不带则空串。"""
+async def test_board_shows_failed_and_motto(client):
+    """宣言 + 失败仍在榜：勾选参与、带 motto、断卡判负后仍出现在 lost 分组并保留 motto。"""
     await seed_wallet(80, 10000)
     await seed_wallet(81, 10000)
-    code, res = await client.request("/api/bets", {"target_n": 5, "stake": 100, "motto": "这次绝不掉链子！"}, user=80)
+    code, res = await client.request("/api/bets", {"target_n": 5, "stake": 100, "motto": "这次绝不掉链子！", "board_opt_in": True}, user=80)
     assert code == 200, res
     assert res["bet"]["motto"] == "这次绝不掉链子！"
+    assert res["bet"]["board_opt_in"] is True
+    # 81 不勾选
     code, res2 = await client.request("/api/bets", {"target_n": 5, "stake": 100}, user=81)
-    assert res2["bet"]["motto"] == ""
+    assert res2["bet"]["board_opt_in"] is False
+    # 让 80 断卡判负
+    client.clock.value = START + 2 * 86400
+    await betting.settle_due()
     code, board = await client.request("/api/bets/board", None, user=80)
-    by_user = {b["username"]: b for b in board["items"]}
-    assert by_user["user80"]["motto"] == "这次绝不掉链子！"
-    assert by_user["user81"]["motto"] == ""
+    lost_ids = [b["id"] for b in board["groups"]["lost"]]
+    assert res["bet"]["id"] in lost_ids  # 失败仍在榜
+    target = next(b for b in board["groups"]["lost"] if b["id"] == res["bet"]["id"])
+    assert target["motto"] == "这次绝不掉链子！"
+    # 81 不在任何分组
+    every = sum((v for v in board["groups"].values()), [])
+    assert all(b["id"] != res2["bet"]["id"] for b in every)
 
 
 async def test_motto_length_limit_and_trim(client):

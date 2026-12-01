@@ -80,6 +80,7 @@ def _bet_view(row: dict) -> dict:
         "created_at": timeutil.iso_time(row["created_at"]),
         "settled_at": timeutil.iso_time(row["settled_at"]),
         "motto": row.get("motto") or "",
+        "board_opt_in": bool(row.get("board_opt_in") or 0),
     }
 
 
@@ -111,15 +112,25 @@ async def bets_view(user: dict) -> dict:
 
 
 async def active_bets_board() -> dict:
-    """所有人当前进行中的赌局（线上赌局榜）：按完成进度降序、再按开始时间升序。"""
-    rows = await fetch("SELECT * FROM bets WHERE status='active' ORDER BY id ASC")
-    items = []
+    """线上赌局榜：只含用户勾选「参与线上赌局」的赌局（board_opt_in=1），按状态分组。
+
+    - active：进行中，按已完成的进度降序（同进度按开始时间）。
+    - won：已获胜（含未领取/已领取）。
+    - lost：未达成（断卡）。
+    - cancelled：已取消。
+    失败/取消的赌局也保留展示，作为「曾经立下的决心」。每个条目附 progress。
+    """
+    rows = await fetch("SELECT * FROM bets WHERE board_opt_in=1 ORDER BY id DESC")
+    groups: dict[str, list[dict]] = {"active": [], "won": [], "lost": [], "cancelled": []}
     for row in rows:
         view = _bet_view(row)
         view["progress"] = await _progress(row)
-        items.append(view)
-    items.sort(key=lambda r: (-r["progress"]["done"], r["created_at"] or ""))
-    return {"items": items, "total": len(items)}
+        groups.setdefault(row["status"], []).append(view)
+    groups["active"].sort(key=lambda r: (-r["progress"]["done"], r["created_at"] or ""))
+    total = sum(len(v) for v in groups.values())
+    return {"groups": groups, "total": total,
+            "active": len(groups["active"]), "won": len(groups["won"]),
+            "lost": len(groups["lost"]), "cancelled": len(groups["cancelled"])}
 
 
 # ── 开赌 ──────────────────────────────────────────────────────────────────────
@@ -143,6 +154,7 @@ async def open_bet(user: dict, body: dict) -> dict:
     motto = motto.strip()
     if len(motto) > MOTTO_MAX:
         raise APIError(f"宣言最多 {MOTTO_MAX} 个字")
+    board_opt_in = bool(body.get("board_opt_in", False))
 
     async with write_txn():
         now = timeutil.now()
@@ -167,19 +179,20 @@ async def open_bet(user: dict, body: dict) -> dict:
 
         bet_id = next_id()
         await credits.spend_points(user, stake, "bet_stake", f"bet_stake:{user['id']}:{today}", now)
-        await _insert_bet(bet_id, user, stake, target_n, multiplier_bp, start, deadline, motto, now)
+        await _insert_bet(bet_id, user, stake, target_n, multiplier_bp, start, deadline, motto, board_opt_in, now)
 
     rows = await fetch_one("SELECT * FROM bets WHERE id=$1", bet_id)
     return {"bet": _bet_view(rows), "wallet": await credits.wallet_view(user["id"])}
 
 
 async def _insert_bet(bet_id: int, user: dict, stake: int, target_n: int, multiplier_bp: int,
-                      start: date, deadline: date, motto: str, now: float) -> int:
+                      start: date, deadline: date, motto: str, board_opt_in: bool, now: float) -> int:
     await execute(
         "INSERT INTO bets(id,user_id,username,stake,target_n,multiplier_bp,start_day,deadline_day,status,claim_status,"
-        "pending_payout,payout,created_at,motto) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'active','none',0,0,$9,$10)",
+        "pending_payout,payout,created_at,motto,board_opt_in) VALUES "
+        "($1,$2,$3,$4,$5,$6,$7,$8,'active','none',0,0,$9,$10,$11)",
         bet_id, user["id"], user["username"], stake, target_n, multiplier_bp,
-        start.isoformat(), deadline.isoformat(), now, motto)
+        start.isoformat(), deadline.isoformat(), now, motto, 1 if board_opt_in else 0)
     return bet_id
 
 

@@ -307,12 +307,14 @@ CREATE TABLE IF NOT EXISTS bets (
     payout         BIGINT NOT NULL DEFAULT 0,
     created_at     DOUBLE PRECISION NOT NULL,
     settled_at     DOUBLE PRECISION,
-    motto          TEXT NOT NULL DEFAULT ''
+    motto          TEXT NOT NULL DEFAULT '',
+    board_opt_in   INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS bets_user ON bets(user_id, status);
 CREATE UNIQUE INDEX IF NOT EXISTS bets_one_active ON bets(user_id) WHERE status = 'active';
--- 押注宣言（决心）：已存在的旧表补列。
+-- 押注宣言（决心）与线上赌局参与开关：已存在的旧表补列。
 ALTER TABLE bets ADD COLUMN IF NOT EXISTS motto TEXT NOT NULL DEFAULT '';
+ALTER TABLE bets ADD COLUMN IF NOT EXISTS board_opt_in INTEGER NOT NULL DEFAULT 0;
 
 -- 个人奖池（失败本金一半累积，赢钱时按赢利额返还）
 CREATE TABLE IF NOT EXISTS bet_pools (

@@ -22,6 +22,7 @@ class Bet(Model):
     created_at = fields.FloatField()
     settled_at = fields.FloatField(null=True)
     motto = fields.TextField(default="")
+    board_opt_in = fields.IntField(default=0)
 
     class Meta:
         table = "bets"
