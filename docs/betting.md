@@ -64,6 +64,13 @@
 - 取消后 `status='cancelled'`，`payout` 记为返还额（审计）。取消不进入奖池返还的「赢利」口径，即取消本身不触发额外奖池返还。
 - 已结算（won/lost/cancelled）的赌局不可再取消；取消后可立即开新赌。
 
+### 3.5 线上赌局、决心与公开
+
+- **参与 = 勾选**：开赌时可选 `board_opt_in`（默认不参与）。只有 `board_opt_in=1` 的赌局才会出现在「线上赌局」榜；未勾选的不展示。
+- **补公开**：已开但未参与、且**仍进行中（active）**的赌局，可本人通过 `POST /api/bets/<id>/publish` 补设为参与（`board_opt_in` 0→1）。**只允许 active 状态公开**，已结算（won/lost/cancelled）不可后补公开；**公开不可撤销**（不能改回 0）；已公开时该接口幂等返回。
+- **决心（motto）**：开赌时可写（可选，≤30 字）。已参与但当时没写的，可赛后（任意状态，只要本人且该局已参与）通过 `POST /api/bets/<id>/motto` 补写**一次**；**一旦立下不可修改**（已有非空决心再设返回 409）；空决心拒绝。
+- **线上赌局榜**（`GET /api/bets/board`）按状态分组返回：`active`（进行中，按进度降序）、`won`（已获胜）、`lost`（未达成）、`cancelled`（已取消）。**失败/取消的赌局只要已参与，仍保留展示**，作为"曾经立下的决心"。每个条目附 `progress` 与 `motto`。
+
 ## 4. 数据表设计（新增，写入 `sql/schema.sql`）
 
 ```sql
@@ -82,6 +89,8 @@ CREATE TABLE IF NOT EXISTS bets (
     pending_payout BIGINT NOT NULL DEFAULT 0, -- won 后待领取总额（本金×倍率 + 奖池返还）
     created_at    DOUBLE PRECISION NOT NULL,
     settled_at    DOUBLE PRECISION,
+    motto         TEXT NOT NULL DEFAULT '',        -- 决心宣言（立下不可改）
+    board_opt_in  INTEGER NOT NULL DEFAULT 0,      -- 是否参与线上赌局（勾选=1，公开不可撤销）
     payout        BIGINT NOT NULL DEFAULT 0  -- 赢时实发（含奖池返还），输时为奖池入账额，审计用
 );
 CREATE INDEX IF NOT EXISTS bets_user ON bets(user_id, status);
@@ -115,9 +124,12 @@ CREATE TABLE IF NOT EXISTS workday_calendar (
   - 复用 `credits.spend_points`（押注扣款）/ 新增 `credits.pool_grant`、`credits.pool_add`（奖池收发，均要求 `write_txn()`）。
 - **views**：`app/views/betting.py` 路由：
   - `GET  /api/bets`（列表 + 奖池余额 + 可选档位 + 每个 active/won 赌局的进度与待领状态）
-  - `POST /api/bets` 开赌 `{target_n, stake}`（校验：本人无 active 赌局、stake 在范围内、target_n 在档位内、余额足够）
+  - `GET  /api/bets/board` 线上赌局榜（只含 `board_opt_in=1` 的赌局，按状态分组，见 §3.5）
+  - `POST /api/bets` 开赌 `{target_n, stake, motto?, board_opt_in?}`（校验：本人无 active 赌局、stake 在范围内、target_n 在档位内、余额足够、motto ≤30 字）
   - `POST /api/bets/<id>/claim` 领取已赢的奖金（幂等；只允许本人、且 `claim_status='unclaimed'`）
   - `POST /api/bets/<id>/cancel`（取消进行中赌局：返还一半本金、另一半进奖池，整数精确拆分不四舍五入）
+  - `POST /api/bets/<id>/motto` 补写决心 `{motto}`（仅本人、已参与线上赌局、且**尚无决心**；已有决心不可修改）
+  - `POST /api/bets/<id>/publish` 把本人**进行中**赌局公开到线上赌局（`board_opt_in` 0→1；**不可撤销**）
 - **月历接口**（个人中心「打卡与日历」翻页用，只读，见 §8.1）：`GET /api/checkin/calendar?month=YYYY-MM`
 - **配置**：档位放 `checkin_settings` 新键 `bet_tiers`，默认 `[{"days":5,"multiplier_bp":11000}, {"days":10,"multiplier_bp":13000}, {"days":20,"multiplier_bp":20000}]`（即 5天×1.1、10天×1.3、20天×2），后台可改（走 `validate_settings`）。`bet_stake_max` 控制本金上限（默认 10000）。
 - **调度**：复用 `checkin.tick()`（每秒跑），节流为每 60 秒调一次 `betting.settle_due()`：扫描 active 赌局——某应打卡工作日**严格早于今天**且 `entries` 缺失即判负；窗口内工作日全部已完成即判赢；否则（还有今天/未来工作日未走完）继续等。结算用 `write_txn()`（含全局咨询锁）串行化。
