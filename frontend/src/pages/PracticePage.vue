@@ -36,7 +36,16 @@ const zenMode = ref(false)
 const activeSettingsTab = ref<'presets' | 'custom'>('presets')
 const trainingTab = ref<'daily' | 'all' | 'records'>('daily')
 // 榜单排序模式：按次数 / 按时长。只影响「今日训练榜」「训练总榜」两个 tab。
-const rankMode = ref<'count' | 'duration'>('count')
+// 榜单排序模式：按次数 / 按时长；记住上次选择（localStorage，与排行榜页共用同一 key）。
+const RANK_MODE_KEY = 'kegel.practiceRankMode'
+function readRankMode(): 'count' | 'duration' {
+  try { return localStorage.getItem(RANK_MODE_KEY) === 'duration' ? 'duration' : 'count' } catch { return 'count' }
+}
+const rankMode = ref<'count' | 'duration'>(readRankMode())
+function setRankMode(mode: 'count' | 'duration'): void {
+  rankMode.value = mode
+  try { localStorage.setItem(RANK_MODE_KEY, mode) } catch { /* 忽略存储异常 */ }
+}
 
 // 输入框本地草稿（用于支持用户在输入框里自由修改）
 const draftRepetitions = ref(String(settings.value.repetitions))
@@ -167,11 +176,13 @@ const dailyBoard = computed(() => rankMode.value === 'duration'
 const totalBoard = computed(() => rankMode.value === 'duration'
   ? (training.value?.total_leaderboard_duration ?? [])
   : (training.value?.total_leaderboard ?? []))
-// 每行右侧展示：时长模式「次数（时长）」，次数模式仅「次数」。
+// 每行展示：排名指标在前，另一指标括号在后。
+// 按次数：`N 次（时长）`；按时长：`时长（N 次）`。
 function boardCountText(record: { count: number; duration_ms: number }): string {
+  const dur = formatDuration(record.duration_ms)
   return rankMode.value === 'duration'
-    ? `${record.count} 次（${formatDuration(record.duration_ms)}）`
-    : `${record.count} 次`
+    ? `${dur}（${record.count} 次）`
+    : `${record.count} 次（${dur}）`
 }
 
 // 三阶段滑块样式
@@ -1023,7 +1034,7 @@ onBeforeUnmount(() => {
             type="button"
             class="rank-mode-btn"
             :class="{ active: rankMode === 'count' }"
-            @click="rankMode = 'count'"
+            @click="setRankMode('count')"
           >
             🧮 按次数
           </button>
@@ -1031,7 +1042,7 @@ onBeforeUnmount(() => {
             type="button"
             class="rank-mode-btn"
             :class="{ active: rankMode === 'duration' }"
-            @click="rankMode = 'duration'"
+            @click="setRankMode('duration')"
           >
             ⏱️ 按时长
           </button>
@@ -1046,7 +1057,7 @@ onBeforeUnmount(() => {
               <tr>
                 <th>名次</th>
                 <th>用户名</th>
-                <th>{{ rankMode === 'duration' ? '今日训练次数（时长）' : '今日训练次数' }}</th>
+                <th>{{ rankMode === 'duration' ? '今日训练时长（次数）' : '今日训练次数（时长）' }}</th>
               </tr>
             </thead>
             <tbody>
@@ -1083,7 +1094,7 @@ onBeforeUnmount(() => {
               <tr>
                 <th>名次</th>
                 <th>用户名</th>
-                <th>{{ rankMode === 'duration' ? '累计训练次数（时长）' : '累计训练次数' }}</th>
+                <th>{{ rankMode === 'duration' ? '累计训练时长（次数）' : '累计训练次数（时长）' }}</th>
               </tr>
             </thead>
             <tbody>
