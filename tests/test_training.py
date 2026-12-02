@@ -104,21 +104,25 @@ async def test_pending_review_blocks_upload_and_hides_from_board(client):
 
 
 async def test_duration_leaderboard_orders_by_total_ms(client):
+    # 练习时长口径 = 次数 × 间隔（纯训练时长，不含停顿）。
     # user1: 3 次 × 3 秒 = 9000ms；user2: 5 次 × 2 秒 = 10000ms。
     assert (await client.request("/api/practice/records",
                                  upload(client.clock, "dur-user1-0001", repetitions=3, interval_seconds=3), user=1))[0] == 200
     assert (await client.request("/api/practice/records",
                                  upload(client.clock, "dur-user2-0001", repetitions=5, interval_seconds=2), user=2))[0] == 200
     _, board = await client.request("/api/practice")
-    # 次数榜：user2(5) 第一；时长榜：user2(10000ms) 仍第一，但每条带 duration_ms。
     assert [(r["username"], r["count"], r["duration_ms"]) for r in board["leaderboard_duration"]] == [
         ("user2", 5, 10000), ("user1", 3, 9000)]
-    assert board["leaderboard_duration"][0]["duration_ms"] == 10000
-    # 构造一个「次数更少但总时长更长」的场景，验证时长榜按 duration 排名而非 count。
-    # user3: 6 次 × 2 秒 = 12000ms，次数超过 user2 且时长也最长。
-    assert (await client.request("/api/practice/records",
-                                 upload(client.clock, "dur-user3-0001", repetitions=6, interval_seconds=2), user=3))[0] == 200
+
+    # 反例：user3 次数更少(2 次)，但每次间隔更长(10 秒) => 时长 20000ms 最长。
+    # 用直接插入模拟「墙钟很长但真实训练量按次数×间隔算」，验证时长按次数×间隔而非墙钟。
+    from app.utils.snowflake import next_id
+    base = int(client.clock.value * 1000)
+    await execute(
+        "INSERT INTO training_records(id,user_id,username,day,round_id,started_at,ended_at,repetitions,"
+        "interval_seconds,mode,received_at) VALUES ($1,'3','user3','2026-10-26','duruser3-real-0001',$2,$3,2,10,'auto',$4)",
+        next_id(), base, base + 999999, base)  # 墙钟接近 1000 秒的异常值
     _, board = await client.request("/api/practice")
-    assert board["leaderboard_duration"][0]["username"] == "user3"
-    # 次数榜第一仍是 user3(6 次)。
-    assert board["leaderboard"][0]["username"] == "user3"
+    row3 = next(r for r in board["leaderboard_duration"] if r["username"] == "user3")
+    assert row3["count"] == 2 and row3["duration_ms"] == 20000  # 只按 2 次 × 10 秒 = 20000ms，不含墙钟
+    assert board["leaderboard_duration"][0]["username"] == "user3"  # 20000ms 排第一

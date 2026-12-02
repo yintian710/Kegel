@@ -35,7 +35,7 @@ async def _training_leaderboard(day: str | None, order: str = "count") -> list[d
     return await fetch(f"""
         WITH totals AS (
             SELECT t.user_id,MAX(t.username) AS username,SUM(t.repetitions) AS count,
-                   SUM(t.ended_at - t.started_at)::bigint AS duration_ms,
+                   SUM(t.repetitions * t.interval_seconds * 1000)::bigint AS duration_ms,
                    MIN(t.received_at) AS first_received
             FROM training_records t
             LEFT JOIN reviews r ON r.day=t.day AND r.user_id=t.user_id

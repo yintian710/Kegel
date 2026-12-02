@@ -264,7 +264,7 @@ async def status_view(user: dict | None, now: float, subject: str = "") -> dict:
         total_checkin_days = (await fetch_one(
             "SELECT COUNT(*) AS n FROM entries WHERE user_id=$1", user["id"]))["n"]
         ms = (await fetch_one(
-            "SELECT COALESCE(SUM(ended_at - started_at),0)::bigint AS ms FROM training_records WHERE user_id=$1",
+            "SELECT COALESCE(SUM(repetitions * interval_seconds * 1000),0)::bigint AS ms FROM training_records WHERE user_id=$1",
             user["id"]))["ms"] or 0
         practice_total_seconds = int(ms) // 1000
     board = [{"rank": ranks.get(row["user_id"]), "position": row["rank"], "skipped": ranks.get(row["user_id"]) is None,
