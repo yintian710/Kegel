@@ -100,15 +100,35 @@ const stakeMax = computed(() => data.value?.stake_max ?? 10000)
 const pendingClaims = computed(() => (data.value?.items ?? []).filter(
   (b) => b.status === 'won' && b.claim_status === 'unclaimed'))
 
-// 线上赌局按状态分组展示
+// 线上赌局按状态分组
+type BoardCat = 'active' | 'won' | 'lost' | 'cancelled' | 'all'
 const boardSections = computed(() => {
   const g = boardData.value?.groups
   return [
-    { key: 'active', label: '🔥 进行中', items: g?.active ?? [] },
-    { key: 'won', label: '🏆 已获胜', items: g?.won ?? [] },
-    { key: 'lost', label: '💤 未达成', items: g?.lost ?? [] },
-    { key: 'cancelled', label: '🚩 已取消', items: g?.cancelled ?? [] },
+    { key: 'active', label: '进行中', items: g?.active ?? [] },
+    { key: 'won', label: '已获胜', items: g?.won ?? [] },
+    { key: 'lost', label: '未达成', items: g?.lost ?? [] },
+    { key: 'cancelled', label: '已取消', items: g?.cancelled ?? [] },
+  ] as Array<{ key: Exclude<BoardCat, 'all'>; label: string; items: BetItem[] }>
+})
+
+// 顶部胶囊分类标签：全部 + 各状态（带数量）
+const boardTab = ref<BoardCat>('all')
+const boardTabs = computed(() => {
+  const total = boardSections.value.reduce((n, s) => n + s.items.length, 0)
+  return [
+    { key: 'all' as BoardCat, label: '全部', count: total },
+    ...boardSections.value.map((s) => ({ key: s.key as BoardCat, label: s.label, count: s.items.length })),
   ]
+})
+
+// 当前选中分类下的赌局行（全部则合并四类，按状态顺序）
+const boardRows = computed(() => {
+  if (boardTab.value === 'all') {
+    return boardSections.value.flatMap((s) => s.items.map((b) => ({ bet: b, cat: s.key })))
+  }
+  const sec = boardSections.value.find((s) => s.key === boardTab.value)
+  return (sec?.items ?? []).map((b) => ({ bet: b, cat: sec!.key }))
 })
 
 function boardProgressText(b: BetItem): string {
@@ -415,36 +435,40 @@ onBeforeUnmount(() => {
             </h2>
             <div v-if="!boardData?.total" class="bet-empty">还没有人公开挑战，勾选「参与线上赌局」来当第一个吧。</div>
             <template v-else>
-              <div v-for="sec in boardSections" :key="sec.key">
-                <template v-if="sec.items.length">
-                  <div class="bet-board-group-title">
-                    {{ sec.label }} <span class="bet-board-group-num">{{ sec.items.length }}</span>
-                  </div>
-                  <div class="bet-board">
-                    <div v-for="(b, idx) in sec.items" :key="b.id" class="bet-board-row">
-                      <span class="bet-board-rank" :class="'rank-' + sec.key">{{ idx + 1 }}</span>
-                      <div class="bet-board-main">
-                        <div class="bet-board-top">
-                          <span class="bet-board-name">{{ b.username }}</span>
-                          <span class="bet-board-meta">{{ multiplierLabel(b.multiplier_bp) }} · 本金 {{ b.stake }}</span>
-                        </div>
-                        <div v-if="b.motto" class="bet-board-motto">「{{ b.motto }}」</div>
-                        <div class="bet-board-bar">
-                          <div class="bet-board-fill" :class="'fill-' + sec.key" :style="{ width: progressPercent(b) }"></div>
-                        </div>
-                      </div>
-                      <div class="bet-board-right">
-                        <span class="bet-board-progress" :class="'prog-' + sec.key">{{ boardProgressText(b) }}</span>
-                        <button
-                          v-if="b.username === myUsername && !b.motto"
-                          class="bet-board-motto-btn"
-                          type="button"
-                          @click="openMottoEditor(b)"
-                        >添加决心</button>
-                      </div>
+              <div class="bet-board-tabs">
+                <button
+                  v-for="t in boardTabs"
+                  :key="t.key"
+                  type="button"
+                  class="bet-board-tab"
+                  :class="{ active: boardTab === t.key }"
+                  @click="boardTab = t.key"
+                >{{ t.label }} ({{ t.count }})</button>
+              </div>
+              <div v-if="!boardRows.length" class="bet-empty">该分类暂无赌局。</div>
+              <div v-else class="bet-board">
+                <div v-for="(row, idx) in boardRows" :key="row.bet.id" class="bet-board-row">
+                  <span class="bet-board-rank" :class="'rank-' + row.cat">{{ idx + 1 }}</span>
+                  <div class="bet-board-main">
+                    <div class="bet-board-top">
+                      <span class="bet-board-name">{{ row.bet.username }}</span>
+                      <span class="bet-board-meta">{{ multiplierLabel(row.bet.multiplier_bp) }} · 本金 {{ row.bet.stake }}</span>
+                    </div>
+                    <div v-if="row.bet.motto" class="bet-board-motto">「{{ row.bet.motto }}」</div>
+                    <div class="bet-board-bar">
+                      <div class="bet-board-fill" :class="'fill-' + row.cat" :style="{ width: progressPercent(row.bet) }"></div>
                     </div>
                   </div>
-                </template>
+                  <div class="bet-board-right">
+                    <span class="bet-board-progress" :class="'prog-' + row.cat">{{ boardProgressText(row.bet) }}</span>
+                    <button
+                      v-if="row.bet.username === myUsername && !row.bet.motto"
+                      class="bet-board-motto-btn"
+                      type="button"
+                      @click="openMottoEditor(row.bet)"
+                    >添加决心</button>
+                  </div>
+                </div>
               </div>
             </template>
           </section>
@@ -743,8 +767,35 @@ onBeforeUnmount(() => {
 .bet-board-count { font-size: 12px; font-weight: 500; color: #7a8a89; margin-left: 8px; }
 .bet-optin-row { display: flex; align-items: flex-start; gap: 8px; margin-bottom: 14px; font-size: 13px; color: #374151; cursor: pointer; line-height: 1.5; }
 .bet-optin-check { margin-top: 2px; width: 16px; height: 16px; accent-color: #0d9488; flex-shrink: 0; cursor: pointer; }
-.bet-board-group-title { font-size: 13px; font-weight: 700; color: #5b6b6a; margin: 14px 0 8px; }
-.bet-board-group-num { font-size: 11px; font-weight: 600; color: #9aa8a6; margin-left: 4px; }
+.bet-board-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin: 4px 0 16px;
+}
+.bet-board-tab {
+  display: inline-flex;
+  align-items: center;
+  height: 38px;
+  padding: 0 20px;
+  border-radius: 999px;
+  border: 1px solid #d7e3e1;
+  background: #ffffff;
+  color: #374151;
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.18s ease, color 0.18s ease, border-color 0.18s ease;
+}
+.bet-board-tab:hover { border-color: #0d9488; color: #0f766e; }
+.bet-board-tab.active {
+  background: #0d9488;
+  border-color: #0d9488;
+  color: #ffffff;
+}
+.bet-board-tab.active:hover { color: #ffffff; }
 .rank-active { background: rgba(20, 184, 166, 0.14); color: #0f766e; }
 .rank-won { background: rgba(13, 148, 136, 0.14); color: #0d9488; }
 .rank-lost { background: rgba(107, 114, 128, 0.12); color: #6b7280; }
