@@ -29,6 +29,18 @@ const entry = computed(() => statusData.value?.entry)
 const walletBalance = computed(() => statusData.value?.wallet?.balance ?? 0)
 const streakDays = computed(() => statusData.value?.streak_days ?? entry.value?.streak_days ?? 0)
 const quotaRemaining = computed(() => statusData.value?.quota?.remaining ?? '0.00')
+// 累计打卡天数与总练习时长（后端 status 返回真实值）。
+const totalCheckinDays = computed(() => statusData.value?.total_checkin_days ?? 0)
+const practiceDurationText = computed(() => {
+  const totalSeconds = Math.max(0, Number(statusData.value?.practice_total_seconds ?? 0))
+  if (totalSeconds <= 0) return '—'
+  const hours = Math.floor(totalSeconds / 3600)
+  const minutes = Math.floor((totalSeconds % 3600) / 60)
+  const seconds = totalSeconds % 60
+  if (hours > 0) return minutes > 0 ? `${hours} 时 ${minutes} 分` : `${hours} 时`
+  if (minutes > 0) return seconds > 0 ? `${minutes} 分 ${seconds} 秒` : `${minutes} 分`
+  return `${seconds} 秒`
+})
 
 const weekDays = [
   { name: '一', done: true },
@@ -206,14 +218,14 @@ onMounted(() => {
               <span class="pill-icon">📅</span>
               <div class="pill-info">
                 <span class="p-label">累计打卡</span>
-                <span class="p-val">{{ (streakDays || 1) + 12 }} 天</span>
+                <span class="p-val">{{ totalCheckinDays }} 天</span>
               </div>
             </div>
             <div class="summary-pill">
               <span class="pill-icon">⏱️</span>
               <div class="pill-info">
                 <span class="p-label">总练习时长</span>
-                <span class="p-val">2 h 46 min</span>
+                <span class="p-val">{{ practiceDurationText }}</span>
               </div>
             </div>
           </div>

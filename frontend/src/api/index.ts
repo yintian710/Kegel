@@ -75,6 +75,8 @@ export interface StatusData {
   streak_days?: number
   tickets?: TicketBalances
   equipped_title?: EquippedTitleBadge | null
+  total_checkin_days?: number
+  practice_total_seconds?: number
 }
 export interface EquippedTitleBadge {
   id: string
