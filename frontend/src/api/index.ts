@@ -75,6 +75,8 @@ export interface StatusData {
   streak_days?: number
   tickets?: TicketBalances
   equipped_title?: EquippedTitleBadge | null
+  total_checkin_days?: number
+  practice_total_seconds?: number
 }
 export interface EquippedTitleBadge {
   id: string
@@ -92,7 +94,7 @@ export interface SessionData { session: Session }
 export interface SessionCompleteData extends SessionData { entry: CheckinEntry }
 export interface ClaimData { entry: CheckinEntry; wallet: Wallet; quota: Quota }
 
-export interface PracticeLeaderboardItem { rank: number; username: string; count: number }
+export interface PracticeLeaderboardItem { rank: number; username: string; count: number; duration_ms: number }
 export interface PracticeRecord {
   round_id: string
   started_at: number
@@ -107,6 +109,9 @@ export interface PracticeData {
   day: string
   leaderboard: PracticeLeaderboardItem[]
   total_leaderboard: PracticeLeaderboardItem[]
+  // 按时长排名（时长模式）的今日榜 / 总榜；每条同时带 count 与 duration_ms。
+  leaderboard_duration: PracticeLeaderboardItem[]
+  total_leaderboard_duration: PracticeLeaderboardItem[]
   records: PracticeRecord[]
 }
 export interface PracticeUploadInput extends PracticeRecord { expected_user_id?: string }

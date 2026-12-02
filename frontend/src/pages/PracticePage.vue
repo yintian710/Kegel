@@ -35,6 +35,17 @@ const now = ref(Date.now())
 const zenMode = ref(false)
 const activeSettingsTab = ref<'presets' | 'custom'>('presets')
 const trainingTab = ref<'daily' | 'all' | 'records'>('daily')
+// 榜单排序模式：按次数 / 按时长。只影响「今日训练榜」「训练总榜」两个 tab。
+// 榜单排序模式：按次数 / 按时长；记住上次选择（localStorage，与排行榜页共用同一 key）。
+const RANK_MODE_KEY = 'kegel.practiceRankMode'
+function readRankMode(): 'count' | 'duration' {
+  try { return localStorage.getItem(RANK_MODE_KEY) === 'duration' ? 'duration' : 'count' } catch { return 'count' }
+}
+const rankMode = ref<'count' | 'duration'>(readRankMode())
+function setRankMode(mode: 'count' | 'duration'): void {
+  rankMode.value = mode
+  try { localStorage.setItem(RANK_MODE_KEY, mode) } catch { /* 忽略存储异常 */ }
+}
 
 // 输入框本地草稿（用于支持用户在输入框里自由修改）
 const draftRepetitions = ref(String(settings.value.repetitions))
@@ -158,6 +169,21 @@ const practiceCount = computed(() => {
 
 const practiceTotal = computed(() => (trainingError.value ? '榜单暂不可用' : training.value?.leaderboard.length ? `今日 · ${training.value.leaderboard.length} 人` : '暂无记录'))
 const allTimeTotal = computed(() => (trainingError.value ? '榜单暂不可用' : training.value?.total_leaderboard.length ? `累计 · ${training.value.total_leaderboard.length} 人` : '暂无记录'))
+// 依据 rankMode 选用对应榜单（按次数 / 按时长）。
+const dailyBoard = computed(() => rankMode.value === 'duration'
+  ? (training.value?.leaderboard_duration ?? [])
+  : (training.value?.leaderboard ?? []))
+const totalBoard = computed(() => rankMode.value === 'duration'
+  ? (training.value?.total_leaderboard_duration ?? [])
+  : (training.value?.total_leaderboard ?? []))
+// 每行展示：排名指标在前，另一指标括号在后。
+// 按次数：`N 次（时长）`；按时长：`时长（N 次）`。
+function boardCountText(record: { count: number; duration_ms: number }): string {
+  const dur = formatDuration(record.duration_ms)
+  return rankMode.value === 'duration'
+    ? `${dur}（${record.count} 次）`
+    : `${record.count} 次（${dur}）`
+}
 
 // 三阶段滑块样式
 const phaseWidths = computed(() => [
@@ -470,6 +496,15 @@ function stageKey(event: KeyboardEvent): void {
 
 function formatTime(value: number): string {
   return new Date(value).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai', hour12: false })
+}
+
+// 训练时长（毫秒）转可读：不足 1 分钟显示 x.x 秒，否则 x 分 y 秒。
+function formatDuration(ms: number): string {
+  const totalSeconds = Math.max(0, Math.round((ms || 0) / 1000))
+  if (totalSeconds < 60) return `${totalSeconds} 秒`
+  const m = Math.floor(totalSeconds / 60)
+  const sec = totalSeconds % 60
+  return sec > 0 ? `${m} 分 ${sec} 秒` : `${m} 分`
 }
 
 onMounted(() => {
@@ -993,6 +1028,25 @@ onBeforeUnmount(() => {
         >
           📋 我的训练历史
         </button>
+        <!-- 排序模式切换：仅在榜单 tab 显示 -->
+        <div v-if="trainingTab === 'daily' || trainingTab === 'all'" class="rank-mode-switch" role="group" aria-label="榜单排序方式">
+          <button
+            type="button"
+            class="rank-mode-btn"
+            :class="{ active: rankMode === 'count' }"
+            @click="setRankMode('count')"
+          >
+            🧮 按次数
+          </button>
+          <button
+            type="button"
+            class="rank-mode-btn"
+            :class="{ active: rankMode === 'duration' }"
+            @click="setRankMode('duration')"
+          >
+            ⏱️ 按时长
+          </button>
+        </div>
       </div>
 
       <!-- TAB 1: 今日训练榜 -->
@@ -1003,16 +1057,16 @@ onBeforeUnmount(() => {
               <tr>
                 <th>名次</th>
                 <th>用户名</th>
-                <th>今日训练次数</th>
+                <th>{{ rankMode === 'duration' ? '今日训练时长（次数）' : '今日训练次数（时长）' }}</th>
               </tr>
             </thead>
             <tbody>
-              <tr v-if="!training?.leaderboard.length">
+              <tr v-if="!dailyBoard.length">
                 <td colspan="3" class="table-empty-cell">登录后完成训练并上传，即可计入今日训练榜。</td>
               </tr>
               <tr
-                v-for="record in training?.leaderboard || []"
-                :key="`${record.rank}-${record.username}`"
+                v-for="record in dailyBoard"
+                :key="`${rankMode}-${record.rank}-${record.username}`"
                 :class="{ 'is-self': record.username === training?.user?.username }"
               >
                 <td>
@@ -1025,7 +1079,7 @@ onBeforeUnmount(() => {
                   @{{ record.username }}
                   <span v-if="record.username === training?.user?.username" class="self-tag">你</span>
                 </td>
-                <td class="count-cell">{{ record.count }} 次</td>
+                <td class="count-cell">{{ boardCountText(record) }}</td>
               </tr>
             </tbody>
           </table>
@@ -1040,16 +1094,16 @@ onBeforeUnmount(() => {
               <tr>
                 <th>名次</th>
                 <th>用户名</th>
-                <th>累计训练次数</th>
+                <th>{{ rankMode === 'duration' ? '累计训练时长（次数）' : '累计训练次数（时长）' }}</th>
               </tr>
             </thead>
             <tbody>
-              <tr v-if="!training?.total_leaderboard.length">
+              <tr v-if="!totalBoard.length">
                 <td colspan="3" class="table-empty-cell">暂无累计训练记录。</td>
               </tr>
               <tr
-                v-for="record in training?.total_leaderboard || []"
-                :key="`${record.rank}-${record.username}`"
+                v-for="record in totalBoard"
+                :key="`${rankMode}-${record.rank}-${record.username}`"
                 :class="{ 'is-self': record.username === training?.user?.username }"
               >
                 <td>
@@ -1062,7 +1116,7 @@ onBeforeUnmount(() => {
                   @{{ record.username }}
                   <span v-if="record.username === training?.user?.username" class="self-tag">你</span>
                 </td>
-                <td class="count-cell">{{ record.count }} 次</td>
+                <td class="count-cell">{{ boardCountText(record) }}</td>
               </tr>
             </tbody>
           </table>
@@ -2152,6 +2206,41 @@ onBeforeUnmount(() => {
   background: var(--bg-card);
   padding: 1px 6px;
   border-radius: var(--radius-pill);
+}
+
+/* 榜单排序模式切换（按次数 / 按时长） */
+.rank-mode-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: auto;
+  padding: 3px;
+  border-radius: var(--radius-pill);
+  background: var(--bg-subtle);
+  border: 1px solid var(--border-light);
+}
+
+.rank-mode-btn {
+  padding: 5px 14px;
+  font-size: 12px;
+  font-weight: 600;
+  border-radius: var(--radius-pill);
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  transition: all 0.18s ease;
+  white-space: nowrap;
+}
+
+.rank-mode-btn:hover {
+  color: var(--text-main);
+}
+
+.rank-mode-btn.active {
+  background: var(--bg-card);
+  color: var(--primary);
+  box-shadow: var(--shadow-sm);
 }
 
 .ranking-table-card {

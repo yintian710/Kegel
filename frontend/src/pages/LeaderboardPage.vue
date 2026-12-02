@@ -12,6 +12,16 @@ const practiceData = ref<PracticeData | null>(null)
 const streakData = ref<StreakBoardData | null>(null)
 const loading = ref(false)
 const activeTab = ref<'today' | 'streak' | 'total' | 'titles'>('today')
+// 总练习榜排序模式：按次数 / 按时长；记住用户上次选择（localStorage）。
+const RANK_MODE_KEY = 'kegel.practiceRankMode'
+function readRankMode(): 'count' | 'duration' {
+  try { return localStorage.getItem(RANK_MODE_KEY) === 'duration' ? 'duration' : 'count' } catch { return 'count' }
+}
+const practiceRankMode = ref<'count' | 'duration'>(readRankMode())
+function setPracticeRankMode(mode: 'count' | 'duration'): void {
+  practiceRankMode.value = mode
+  try { localStorage.setItem(RANK_MODE_KEY, mode) } catch { /* 忽略存储异常 */ }
+}
 const titleBoard = ref<TitleLeaderboardData | null>(null)
 const titleLoading = ref(false)
 const titleRarities = ['UR', 'SSR', 'SR', 'R', 'N'] as const
@@ -126,9 +136,32 @@ const myName = computed(() => statusData.value?.user?.username)
 const todayList = computed(() => dayBoard.value?.leaderboard || [])
 const viewingToday = computed(() => !selectedDay.value || selectedDay.value === dayBoard.value?.day)
 const streakList = computed(() => streakData.value?.items || [])
-const totalList = computed(() => practiceData.value?.total_leaderboard || [])
+const totalListCount = computed(() => practiceData.value?.total_leaderboard || [])
+const totalListDuration = computed(() => practiceData.value?.total_leaderboard_duration || [])
+// 依据排序模式选用按次数 / 按时长的总练习榜。
+const totalList = computed(() => practiceRankMode.value === 'duration' ? totalListDuration.value : totalListCount.value)
 // 今日榜的「连续打卡」列取自连续榜的真实天数；不在连续榜（前 50）内的显示 —
 const streakByName = computed(() => new Map(streakList.value.map((item) => [item.username, item.streak_days])))
+
+// 训练时长（毫秒）可读化：不足 1 分钟显示 x.x 秒，否则 x 时 x 分 / x 分 x 秒。
+function formatDuration(ms: number): string {
+  const totalSeconds = Math.max(0, Math.round((ms || 0) / 1000))
+  if (totalSeconds < 60) return `${totalSeconds} 秒`
+  const hours = Math.floor(totalSeconds / 3600)
+  const minutes = Math.floor((totalSeconds % 3600) / 60)
+  const seconds = totalSeconds % 60
+  if (hours > 0) return minutes > 0 ? `${hours} 时 ${minutes} 分` : `${hours} 时`
+  return seconds > 0 ? `${minutes} 分 ${seconds} 秒` : `${minutes} 分`
+}
+
+// 总练习榜每行展示：排名指标在前，另一指标括号在后。
+// 按次数：`N 次（时长）`；按时长：`时长（N 次）`。
+function practiceCellText(item: { count: number; duration_ms: number }): string {
+  const dur = formatDuration(item.duration_ms)
+  return practiceRankMode.value === 'duration'
+    ? `${dur}（${item.count} 次）`
+    : `${item.count} 次（${dur}）`
+}
 
 function formatTime(isoStr: string | null | undefined): string {
   if (!isoStr) return '—'
@@ -210,6 +243,28 @@ onMounted(() => {
           <button v-if="selectedDay" type="button" class="lb-back-today" @click="resetToToday">回到今天</button>
           <span v-if="dayLoading" class="lb-day-loading">加载中…</span>
           <span v-else-if="!viewingToday" class="lb-day-note">正在查看 {{ dayBoard?.day }} 的历史榜单</span>
+        </div>
+        <!-- 总练习榜：排序模式切换（按次数 / 按时长，记住选择） -->
+        <div v-if="activeTab === 'total'" class="lb-day-toolbar">
+          <span class="lb-day-label">排序方式</span>
+          <div class="rank-mode-switch" role="group" aria-label="总练习榜排序方式">
+            <button
+              type="button"
+              class="rank-mode-btn"
+              :class="{ active: practiceRankMode === 'count' }"
+              @click="setPracticeRankMode('count')"
+            >
+              🧮 按次数
+            </button>
+            <button
+              type="button"
+              class="rank-mode-btn"
+              :class="{ active: practiceRankMode === 'duration' }"
+              @click="setPracticeRankMode('duration')"
+            >
+              ⏱️ 按时长
+            </button>
+          </div>
         </div>
         <ScrollTable :min-rows="6" :max-rows="10" :row-height="60">
           <!-- 今日打卡榜 -->
@@ -378,7 +433,7 @@ onMounted(() => {
               <tr>
                 <th style="width:70px">排名</th>
                 <th>用户</th>
-                <th style="text-align:right">累计练习</th>
+                <th style="text-align:right">{{ practiceRankMode === 'duration' ? '累计练习时长（次数）' : '累计练习次数（时长）' }}</th>
               </tr>
             </thead>
             <tbody>
@@ -409,7 +464,7 @@ onMounted(() => {
                   </div>
                 </td>
                 <td style="text-align:right">
-                  <span class="reward-pts">{{ item.count }} 次</span>
+                  <span class="reward-pts">{{ practiceCellText(item) }}</span>
                 </td>
               </tr>
             </tbody>
@@ -878,6 +933,39 @@ onMounted(() => {
 .lb-back-today:hover {
   background: var(--primary);
   color: #ffffff;
+}
+
+.rank-mode-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px;
+  border-radius: var(--radius-pill);
+  background: var(--bg-subtle);
+  border: 1px solid var(--border-light);
+}
+
+.rank-mode-btn {
+  padding: 5px 14px;
+  font-size: 12px;
+  font-weight: 600;
+  border-radius: var(--radius-pill);
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  transition: all 0.18s ease;
+  white-space: nowrap;
+}
+
+.rank-mode-btn:hover {
+  color: var(--text-main);
+}
+
+.rank-mode-btn.active {
+  background: var(--bg-card);
+  color: var(--primary);
+  box-shadow: var(--shadow-sm);
 }
 
 .lb-day-loading {

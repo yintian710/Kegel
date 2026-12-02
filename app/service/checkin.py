@@ -257,6 +257,16 @@ async def status_view(user: dict | None, now: float, subject: str = "") -> dict:
     tickets = await titles.user_tickets(user["id"]) if user else {"single": 0, "ten": 0, "hundred": 0}
     equipped_title = await titles.equipped_badge(user["id"]) if user else None
     ranks = await _effective_ranks(day["day"])
+    # 个人中心概览：当前登录用户的累计打卡天数与总练习时长（秒）。
+    total_checkin_days = 0
+    practice_total_seconds = 0
+    if user:
+        total_checkin_days = (await fetch_one(
+            "SELECT COUNT(*) AS n FROM entries WHERE user_id=$1", user["id"]))["n"]
+        ms = (await fetch_one(
+            "SELECT COALESCE(SUM(ended_at - started_at),0)::bigint AS ms FROM training_records WHERE user_id=$1",
+            user["id"]))["ms"] or 0
+        practice_total_seconds = int(ms) // 1000
     board = [{"rank": ranks.get(row["user_id"]), "position": row["rank"], "skipped": ranks.get(row["user_id"]) is None,
               "username": row["username"], "amount": row["amount"], "reward_status": row["reward_status"],
               "completed_at": timeutil.iso_time(row["completed_at"])}
@@ -273,7 +283,8 @@ async def status_view(user: dict | None, now: float, subject: str = "") -> dict:
             "entry": _ranked(entry_view(entry, streak_days if entry else None), ranks),
             "session": practice.view(session, now), "review": pending,
             "streak_days": streak_days, "leaderboard": board, "tickets": tickets,
-            "equipped_title": equipped_title}
+            "equipped_title": equipped_title,
+            "total_checkin_days": total_checkin_days, "practice_total_seconds": practice_total_seconds}
 
 
 _DAY_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
