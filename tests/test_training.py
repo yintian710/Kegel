@@ -22,7 +22,8 @@ def upload(clock, suffix, **changes):
 async def test_upload_requires_login_but_reading_is_public(client):
     code, guest = await client.request("/api/practice")
     assert code == 200
-    assert set(guest) == {"user", "oauth_ready", "day", "leaderboard", "total_leaderboard", "records"}
+    assert set(guest) == {"user", "oauth_ready", "day", "leaderboard", "total_leaderboard",
+                          "leaderboard_duration", "total_leaderboard_duration", "records"}
     assert (await client.request("/api/practice/records", upload(client.clock, "anon0000001")))[0] == 401
     body = upload(client.clock, "identity00001", expected_user_id="2")
     code, message = await client.request("/api/practice/records", body, user=1)
@@ -100,3 +101,24 @@ async def test_concurrent_replays_and_overlaps_serialize(client):
 async def test_pending_review_blocks_upload_and_hides_from_board(client):
     await execute("INSERT INTO reviews(day,user_id,reason) VALUES ('2026-10-26','2','测试')")
     assert (await client.request("/api/practice/records", upload(client.clock, "blocked-0000001"), user=2))[0] == 403
+
+
+async def test_duration_leaderboard_orders_by_total_ms(client):
+    # user1: 3 次 × 3 秒 = 9000ms；user2: 5 次 × 2 秒 = 10000ms。
+    assert (await client.request("/api/practice/records",
+                                 upload(client.clock, "dur-user1-0001", repetitions=3, interval_seconds=3), user=1))[0] == 200
+    assert (await client.request("/api/practice/records",
+                                 upload(client.clock, "dur-user2-0001", repetitions=5, interval_seconds=2), user=2))[0] == 200
+    _, board = await client.request("/api/practice")
+    # 次数榜：user2(5) 第一；时长榜：user2(10000ms) 仍第一，但每条带 duration_ms。
+    assert [(r["username"], r["count"], r["duration_ms"]) for r in board["leaderboard_duration"]] == [
+        ("user2", 5, 10000), ("user1", 3, 9000)]
+    assert board["leaderboard_duration"][0]["duration_ms"] == 10000
+    # 构造一个「次数更少但总时长更长」的场景，验证时长榜按 duration 排名而非 count。
+    # user3: 6 次 × 2 秒 = 12000ms，次数超过 user2 且时长也最长。
+    assert (await client.request("/api/practice/records",
+                                 upload(client.clock, "dur-user3-0001", repetitions=6, interval_seconds=2), user=3))[0] == 200
+    _, board = await client.request("/api/practice")
+    assert board["leaderboard_duration"][0]["username"] == "user3"
+    # 次数榜第一仍是 user3(6 次)。
+    assert board["leaderboard"][0]["username"] == "user3"

@@ -23,19 +23,27 @@ def training_record_view(row: dict) -> dict:
     return {field: row[field] for field in _TRAINING_FIELDS}
 
 
-async def _training_leaderboard(day: str | None) -> list[dict]:
+async def _training_leaderboard(day: str | None, order: str = "count") -> list[dict]:
+    """训练榜。order='count' 按累计次数排名；order='duration' 按累计时长（毫秒）排名。
+
+    每条记录同时返回 count（总次数）与 duration_ms（总时长）供前端展示"次数（时长）"。
+    名次按所选模式排序，Top 50 截断。
+    """
     day_filter = "AND t.day=$1" if day is not None else ""
+    order_sql = "duration_ms DESC, count DESC, first_received, user_id" if order == "duration" \
+        else "count DESC, duration_ms DESC, first_received, user_id"
     return await fetch(f"""
         WITH totals AS (
             SELECT t.user_id,MAX(t.username) AS username,SUM(t.repetitions) AS count,
+                   SUM(t.ended_at - t.started_at)::bigint AS duration_ms,
                    MIN(t.received_at) AS first_received
             FROM training_records t
             LEFT JOIN reviews r ON r.day=t.day AND r.user_id=t.user_id
             WHERE (r.user_id IS NULL OR r.approved=1) {day_filter}
             GROUP BY t.user_id
         )
-        SELECT ROW_NUMBER() OVER (ORDER BY count DESC,first_received,user_id) AS rank,
-               username,count
+        SELECT ROW_NUMBER() OVER (ORDER BY {order_sql}) AS rank,
+               username,count,duration_ms
         FROM totals ORDER BY rank LIMIT 50
     """, *((day,) if day is not None else ()))
 
@@ -45,8 +53,14 @@ async def training_data(user: dict | None, day: str) -> dict:
         training_record_view(row) for row in await fetch(
             "SELECT * FROM training_records WHERE user_id=$1 ORDER BY received_at DESC,id DESC LIMIT 50", user["id"])
     ]
-    return {"leaderboard": await _training_leaderboard(day),
-            "total_leaderboard": await _training_leaderboard(None), "records": records}
+    return {
+        # 按次数排名（默认）与按时长排名两套，前端切换。
+        "leaderboard": await _training_leaderboard(day, "count"),
+        "total_leaderboard": await _training_leaderboard(None, "count"),
+        "leaderboard_duration": await _training_leaderboard(day, "duration"),
+        "total_leaderboard_duration": await _training_leaderboard(None, "duration"),
+        "records": records,
+    }
 
 
 def _training_payload(body: dict) -> dict:
