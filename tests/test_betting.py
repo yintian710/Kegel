@@ -45,6 +45,31 @@ async def test_open_bet_deducts_and_blocks_second(client):
     assert code2 == 409
 
 
+async def test_same_day_reopen_after_cancel_deducts_stake(client):
+    """回归：同一用户同一天多次开赌（取消后再开），每笔都必须真实扣除本金。
+
+    历史 bug：扣款幂等键曾用 bet_stake:{user}:{day}，同日第二笔起扣款流水
+    因 kind+reference 去重被静默跳过，赌局却照样生效 → 本金未扣。
+    """
+    await seed_wallet(13, 10000)
+    # 第一笔：开 + 取消
+    code, res = await client.request("/api/bets", {"target_n": 5, "stake": 1000}, user=13)
+    assert code == 200, res
+    assert res["wallet"]["balance"] == 9000
+    code, res = await client.request(f"/api/bets/{res['bet']['id']}/cancel", {}, user=13)
+    assert code == 200, res
+    # 取消返还一半 500 → 余额 9500
+    assert res["wallet"]["balance"] == 9500
+    # 第二笔（同一天）：必须真实扣除 2000
+    code, res = await client.request("/api/bets", {"target_n": 5, "stake": 2000}, user=13)
+    assert code == 200, res
+    assert res["wallet"]["balance"] == 7500, "同日第二笔开赌本金未被扣除（幂等键冲突）"
+    # 确认两笔 bet_stake 扣款流水均存在
+    rows = await fetch("SELECT delta FROM points_ledger WHERE user_id=$1 AND kind='bet_stake' ORDER BY id",
+                       "13")
+    assert [r["delta"] for r in rows] == [-1000, -2000]
+
+
 async def test_open_bet_validations(client):
     await seed_wallet(12, 5000)
     assert (await client.request("/api/bets", {"target_n": 7, "stake": 100}, user=12))[0] == 400  # 非档位

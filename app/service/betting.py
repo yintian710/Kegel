@@ -182,7 +182,9 @@ async def open_bet(user: dict, body: dict) -> dict:
         deadline = window[-1]
 
         bet_id = next_id()
-        await credits.spend_points(user, stake, "bet_stake", f"bet_stake:{user['id']}:{today}", now)
+        # 幂等键按赌局 ID 唯一，避免同一用户同一天多笔开赌时，扣款流水因
+        # kind+reference 去重被静默跳过（导致赌局已生效但本金未扣）。每笔赌局独立扣一次。
+        await credits.spend_points(user, stake, "bet_stake", f"bet_stake:{bet_id}", now)
         await _insert_bet(bet_id, user, stake, target_n, multiplier_bp, start, deadline, motto, board_opt_in, now)
 
     rows = await fetch_one("SELECT * FROM bets WHERE id=$1", bet_id)
