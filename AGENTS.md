@@ -125,12 +125,31 @@ scripts/               # deploy.sh / update-backend.sh / update-frontend.sh
 `HOST/PORT/APP_BASE_URL/FRONTEND_BASE_PATH/DATABASE_URL/SNOWFLAKE_WORKER_ID/APP_SECRET/ADMIN_USER_IDS/ADMIN_SECONDARY_PASSWORD/ADMIN_POINTS_PASSWORD_HASH/LINUXDO_CLIENT_ID/LINUXDO_CLIENT_SECRET/LINUXDO_REDIRECT_URI/LDC_DONATION_ENABLED/LDC_LIVE/LDC_API_BASE/LDC_CLIENT_ID/LDC_CLIENT_SECRET/DAILY_LDC_LIMIT/PAYMENT_LOG_PATH/CHECKIN_TRIGGER_TOKEN/CHECKIN_CONDITION_TOKEN/HOLIDAY_API_BASE`。
 注意：`LDC_LIVE`（或旧名 `LDC_AUTO_DISPATCH`）控制真实发货，false 为模拟发货。
 
-## 部署
+## 部署（生产实际环境）
 
-- 单机 uvicorn + 反向代理；`scripts/deploy.sh` 按改动自动重建前端/重启后端（可 `--backend/--frontend/--all`）。`update-backend.sh` 用 PID 文件管理进程；`update-frontend.sh` 需 `DEPLOY_DIR`。
+**生产服务器**：Netcatty 主机 `us_cloudcone`（root，`117.55.228.184`，即 vault 中 label=`us_cloudcone`）。
+- 代码目录：`/opt/kegel-v2`（git 仓库，跟踪 `origin/main`）
+- 前端静态站点：`/srv/kegel/site`（部署时旧版备份到 `site.prev.<时间戳>`）
+- 后端：systemd 服务 `kegel-v2`（uvicorn，监听 `127.0.0.1:7188`），`systemctl is-active kegel-v2`
+- 数据库：本机 PostgreSQL `127.0.0.1:5433`，库/用户 `kegel`，连接串在 `/opt/kegel-v2/.env` 的 `DATABASE_URL`
+- 反代（HTTPS）在 nginx 层，不在本仓库
+
+**标准上线流程**：
+1. 本地：`git commit` 并 `git push origin main`（deploy 是在服务器上 `git fetch/merge --ff-only origin/main` 拉取的，服务器不认本地未推送改动）。
+2. Netcatty 连 `us_cloudcone`：`cd /opt/kegel-v2 && bash scripts/deploy.sh`。
+   - `deploy.sh` 按改动自动判断：改了 `app/ sql/ pyproject/ uv.lock` → 同步依赖并 `systemctl restart kegel-v2`；改了 `frontend/` → `pnpm build` 并发布到 `/srv/kegel/site`。可 `--backend/--frontend/--all` 强制。
+   - 后端健康检查失败会自动回滚到部署前 commit。
+3. **数据库 DDL 不自动跑**：`deploy.sh` 只提示 `sql/schema.sql` 有变化，**不会改库**，需手动 `psql` 执行幂等语句（见下）。纯加列/加表用 `ADD COLUMN IF NOT EXISTS` / `CREATE TABLE IF NOT EXISTS`，安全幂等。
+
+**手动跑 DDL 的方式**（服务器 shell 有 `$()` 安全拦截，别用命令替换）：
+- 用 `.pgpass` 方式拿密码：`cd /opt/kegel-v2 && grep -E '^DATABASE_URL' .env | sed -E 's#.*://[^:]+:([^@]+)@.*#127.0.0.1:5433:kegel:kegel:\1#' > /root/.pgpass && chmod 600 /root/.pgpass`
+- 然后 `psql -h 127.0.0.1 -p 5433 -U kegel -d kegel -c "<DDL>"`，完成后 `rm -f /root/.pgpass`。
+
+其他：
 - 前端生产 `base:'/'`（不是 `/new/`）；History 路由需回退 `index.html`。
 - 生产必须 HTTPS、显式 `SNOWFLAKE_WORKER_ID`、≥32 字符 `APP_SECRET`；多实例 worker id 不同，调度任务需避免重复。
 - 支付日志是各实例本机文件，多实例需分别采集。
+- `/box` 是**仅测试环境**才需要的子路径部署（`FRONTEND_BASE_PATH=/box`，配合 `AUTO_LOGIN_ENABLED`），**正常生产部署不涉及、也不许可碰**。生产恒为根路径 `/`。
 
 ## 测试
 
@@ -140,6 +159,7 @@ scripts/               # deploy.sh / update-backend.sh / update-frontend.sh
 
 - `docs/architecture.md` 部分过时：不要再以其中的 `SSO_AUTH_ENABLED/LOCAL_USER_ID/SUPER_ADMINS/argon2` 为准——实际仅用 LINUX DO OAuth + `ADMIN_USER_IDS`。
 - `docs/deployment.md` 仍写前端挂 `/new/` 与 `FRONTEND_BASE_PATH=/new/`；实际已改为根路径 `/`（commit「构建基路径改为 /」）。以 `frontend/vite.config.ts` 与 `.env.example` 为准。
+- **`/box` 子路径 + `AUTO_LOGIN_ENABLED` 仅用于测试环境**，正常生产部署一律根路径 `/`、不要开 AUTO_LOGIN、不要配 `/box`。
 - `docs/title_gacha.md`、`docs/title_pool*.csv/md`、`docs/title_scarcity.md` 是**称号抽卡系统设计稿，尚未实现**（代码中无 gacha/称号相关实现）。
 - `docs/task.md`、`docs/fu` 是历史需求/改进备注（部分已实现，如取消强制登录、隐藏「提肛」、淡入淡出、自主练习、提醒、管理员按人识别）。
 - `README.md` 是当前面向用户的功能说明，最可信；`docs/api_reference.md` 与代码一致度高。
