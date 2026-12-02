@@ -105,10 +105,10 @@ type BoardCat = 'active' | 'won' | 'lost' | 'cancelled' | 'all'
 const boardSections = computed(() => {
   const g = boardData.value?.groups
   return [
-    { key: 'active', label: '进行中', items: g?.active ?? [] },
-    { key: 'won', label: '已获胜', items: g?.won ?? [] },
-    { key: 'lost', label: '未达成', items: g?.lost ?? [] },
-    { key: 'cancelled', label: '已取消', items: g?.cancelled ?? [] },
+    { key: 'active', label: '🔥 进行中', items: g?.active ?? [] },
+    { key: 'won', label: '🏆 已获胜', items: g?.won ?? [] },
+    { key: 'lost', label: '💤 未达成', items: g?.lost ?? [] },
+    { key: 'cancelled', label: '🚩 已取消', items: g?.cancelled ?? [] },
   ] as Array<{ key: Exclude<BoardCat, 'all'>; label: string; items: BetItem[] }>
 })
 
@@ -117,7 +117,7 @@ const boardTab = ref<BoardCat>('all')
 const boardTabs = computed(() => {
   const total = boardSections.value.reduce((n, s) => n + s.items.length, 0)
   return [
-    { key: 'all' as BoardCat, label: '全部', count: total },
+    { key: 'all' as BoardCat, label: '📋 全部', count: total },
     ...boardSections.value.map((s) => ({ key: s.key as BoardCat, label: s.label, count: s.items.length })),
   ]
 })
@@ -770,19 +770,19 @@ onBeforeUnmount(() => {
 .bet-board-tabs {
   display: flex;
   flex-wrap: wrap;
-  gap: 10px;
-  margin: 4px 0 16px;
+  gap: 8px;
+  margin: 4px 0 14px;
 }
 .bet-board-tab {
   display: inline-flex;
   align-items: center;
-  height: 38px;
-  padding: 0 20px;
+  height: 30px;
+  padding: 0 14px;
   border-radius: 999px;
   border: 1px solid #d7e3e1;
   background: #ffffff;
   color: #374151;
-  font-size: 14px;
+  font-size: 13px;
   font-weight: 600;
   line-height: 1;
   cursor: pointer;
