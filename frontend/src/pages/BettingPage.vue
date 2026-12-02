@@ -436,11 +436,11 @@ onBeforeUnmount(() => {
                       <div class="bet-board-right">
                         <span class="bet-board-progress" :class="'prog-' + sec.key">{{ boardProgressText(b) }}</span>
                         <button
-                          v-if="b.username === myUsername"
+                          v-if="b.username === myUsername && !b.motto"
                           class="bet-board-motto-btn"
                           type="button"
                           @click="openMottoEditor(b)"
-                        >{{ b.motto ? '改决心' : '添加决心' }}</button>
+                        >添加决心</button>
                       </div>
                     </div>
                   </div>
@@ -486,8 +486,8 @@ onBeforeUnmount(() => {
       <div class="bet-dialog-box">
         <div class="bet-dialog-hero">
           <div class="bet-dialog-icon motto">✍️</div>
-          <h2 class="bet-dialog-title">{{ mottoTarget?.motto ? '修改决心' : '立下决心' }}</h2>
-          <p class="bet-dialog-sub">写一句话，让大家看到你的决心（最多 {{ MOTTO_MAX }} 字）。</p>
+          <h2 class="bet-dialog-title">立下决心</h2>
+          <p class="bet-dialog-sub">写一句话，让大家看到你的决心（最多 {{ MOTTO_MAX }} 字，立下后不可修改）。</p>
         </div>
         <div class="bet-motto-input-wrap">
           <input v-model="mottoEdit" type="text" :maxlength="MOTTO_MAX" placeholder="写一句宣言…" class="bet-motto-input" />

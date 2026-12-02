@@ -533,7 +533,7 @@ async def test_motto_length_limit_and_trim(client):
 
 
 async def test_add_motto_after_open(client):
-    """开赌后可给已参与线上赌局的赌局补写/修改决心；未参与则拒绝；他人不可改。"""
+    """已参与线上赌局的赌局可补写决心一次；写了之后不可再改；未参与/他人拒绝。"""
     await seed_wallet(90, 10000)
     # 参与且无宣言
     code, res = await client.request("/api/bets", {"target_n": 5, "stake": 100, "board_opt_in": True}, user=90)
@@ -547,11 +547,17 @@ async def test_add_motto_after_open(client):
     code, board = await client.request("/api/bets/board", None, user=90)
     row = next(b for b in board["groups"]["active"] if b["id"] == bid)
     assert row["motto"] == "绝不断卡！"
-    # 修改
-    code, r = await client.request(f"/api/bets/{bid}/motto", {"motto": "重新立誓"}, user=90)
-    assert r["bet"]["motto"] == "重新立誓"
-    # 超长拒绝
-    assert (await client.request(f"/api/bets/{bid}/motto", {"motto": "字" * 31}, user=90))[0] == 400
+    # 已有决心不可修改（409），原值不变
+    code, _ = await client.request(f"/api/bets/{bid}/motto", {"motto": "重新立誓"}, user=90)
+    assert code == 409
+    code, board = await client.request("/api/bets/board", None, user=90)
+    row = next(b for b in board["groups"]["active"] if b["id"] == bid)
+    assert row["motto"] == "绝不断卡！"
+    # 空决心拒绝
+    # 注：已有决心，空值会先被"不可修改"拦下；用另一局测空值
+    await seed_wallet(93, 10000)
+    code, res2 = await client.request("/api/bets", {"target_n": 5, "stake": 100, "board_opt_in": True}, user=93)
+    assert (await client.request(f"/api/bets/{res2['bet']['id']}/motto", {"motto": "   "}, user=93))[0] == 400
     # 他人不可改
     await seed_wallet(91, 10000)
     assert (await client.request(f"/api/bets/{bid}/motto", {"motto": "x"}, user=91))[0] == 404

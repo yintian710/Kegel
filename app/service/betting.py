@@ -315,14 +315,18 @@ async def cancel_bet(user: dict, bet_id: str) -> dict:
 
 
 async def set_motto(user: dict, bet_id: str, body: dict) -> dict:
-    """给本人的某局补写/更新决心宣言（仅限已勾选参与线上赌局的赌局，且只能写自己的）。"""
+    """给本人已参与线上赌局、且尚未写决心的赌局补写决心。已有决心不可修改（锁定）。"""
     motto = _parse_motto(body.get("motto"))
+    if not motto:
+        raise APIError("决心不能为空")
     async with write_txn():
         row = await fetch_one("SELECT * FROM bets WHERE id=$1 AND user_id=$2", int(bet_id), user["id"])
         if not row:
             raise APIError("赌局不存在", 404)
         if not row.get("board_opt_in"):
             raise APIError("该赌局未参与线上赌局，无法设置决心", 409)
+        if (row.get("motto") or "").strip():
+            raise APIError("决心一旦立下不可修改", 409)
         await execute("UPDATE bets SET motto=$1 WHERE id=$2", motto, row["id"])
         fresh = await fetch_one("SELECT * FROM bets WHERE id=$1", row["id"])
     return {"bet": _bet_view(fresh)}
