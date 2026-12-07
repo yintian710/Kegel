@@ -26,6 +26,26 @@ CREATE TABLE IF NOT EXISTS visits (
 CREATE INDEX IF NOT EXISTS visits_subject_time ON visits(subject, created_at);
 CREATE INDEX IF NOT EXISTS visits_day ON visits(day);
 
+-- 前端埋点事件（风控辅助）：页面进出、鼠标轨迹采样、操作行为、可见性/焦点变化。
+-- 按 subject（登录用户 id 或 anon:<visitor>）+ day 查询；detail 为事件附加 JSON 文本。
+CREATE TABLE IF NOT EXISTS telemetry_events (
+    id         BIGINT PRIMARY KEY,
+    day        TEXT NOT NULL,
+    subject    TEXT NOT NULL,
+    username   TEXT NOT NULL,
+    visitor    TEXT NOT NULL,
+    ip_hash    TEXT NOT NULL,
+    kind       TEXT NOT NULL,
+    event      TEXT NOT NULL,
+    path       TEXT NOT NULL DEFAULT '',
+    detail     TEXT NOT NULL DEFAULT '',
+    client_ts  DOUBLE PRECISION NOT NULL,
+    created_at DOUBLE PRECISION NOT NULL
+);
+CREATE INDEX IF NOT EXISTS telemetry_subject_time ON telemetry_events(subject, created_at);
+CREATE INDEX IF NOT EXISTS telemetry_day ON telemetry_events(day);
+CREATE INDEX IF NOT EXISTS telemetry_kind ON telemetry_events(kind);
+
 CREATE TABLE IF NOT EXISTS reviews (
     day      TEXT NOT NULL,
     user_id  TEXT NOT NULL,

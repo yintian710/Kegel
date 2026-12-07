@@ -5,6 +5,7 @@ import { useBodyAttributes } from '../composables/useBodyAttributes'
 import { ft, playFeedbackSound, preferenceQuery, triggerHaptic } from '../composables/usePreferences'
 import { useIdentity } from '../composables/useIdentity'
 import { readPracticePreferences } from '../composables/useLocalPractice'
+import { trackAction } from '../composables/useTelemetry'
 
 useBodyAttributes({ class: 'stage-wrap', data: { step: '0' } })
 
@@ -21,6 +22,7 @@ const readyAt = ref(0)
 const expiresAt = ref(0)
 const showResult = ref(false)
 const completionKind = ref<CompletionKind>(null)
+const anonNoticeShown = ref(false)
 const notice = ref('')
 const footerError = ref('')
 const now = ref(Date.now())
@@ -42,6 +44,9 @@ const repetitions = computed(() => {
 const completed = computed(() => {
   return showResult.value || Boolean(activeSession.value?.completed) || Boolean(activeSession.value && activeSession.value.step >= repetitions.value)
 })
+
+// 未登录（体验模式）：页面上方常驻提示，便于用户随时了解打卡不计排名/积分。
+const isAnonymous = computed(() => !statusData.value?.user)
 
 const remaining = computed(() => activeSession.value ? Math.max(0, Math.ceil((readyAt.value - now.value) / 1000)) : 0)
 
@@ -252,6 +257,13 @@ async function pollStatus(): Promise<void> {
 
 async function advance(): Promise<void> {
   if (busy.value || completed.value) return
+  // 打卡前先判断登录态：未登录时明确告知这是「体验模式」，不计排名与积分，并给出登录入口。
+  // 保留匿名可走完流程，仅首次点击提示一次，不自动跳转、不阻断体验。
+  if (!statusData.value?.user && !anonNoticeShown.value) {
+    anonNoticeShown.value = true
+    notify('当前为体验模式：登录 LINUX DO 账号后打卡才会计入排名并领取积分。')
+    trackAction('checkin_anon_notice')
+  }
   if (!started.value) {
     started.value = true
     await startSession()
@@ -271,6 +283,7 @@ async function advance(): Promise<void> {
 
 async function startSession(): Promise<void> {
   busy.value = true
+  trackAction('checkin_start')
   try {
     const response = await sessionApi.start()
     applySession(response.session)
@@ -286,6 +299,7 @@ async function startSession(): Promise<void> {
 async function advanceStep(): Promise<void> {
   if (!activeSession.value) return
   busy.value = true
+  trackAction('checkin_step', { step: step.value + 1, total: repetitions.value })
   try {
     const response = await sessionApi.step(activeSession.value.token)
     applySession(response.session)
@@ -301,6 +315,7 @@ async function advanceStep(): Promise<void> {
 async function completeSession(): Promise<void> {
   if (!activeSession.value) return
   busy.value = true
+  trackAction('checkin_complete')
   try {
     const response = await sessionApi.complete(activeSession.value.token)
     applySession(response.session)
@@ -314,7 +329,13 @@ async function completeSession(): Promise<void> {
     showResult.value = true
     playFeedbackSound('complete')
     triggerHaptic([40, 50, 40])
-    notify('🎉 恭喜！今日 3 组提肛打卡完成！')
+    if (response.entry) {
+      notify('🎉 恭喜！今日 3 组提肛打卡完成！')
+    } else if (!statusData.value?.user) {
+      notify('体验完成！登录 LINUX DO 账号后打卡才会计入排名并领取积分。')
+    } else {
+      notify('今日 3 组提肛练习已完成。')
+    }
     await pollStatus()
   } catch (error) {
     notify(errorMessage(error))
@@ -330,6 +351,7 @@ async function claimReward(): Promise<void> {
   }
   if (busy.value || entry.value.reward_status !== 'unclaimed') return
   busy.value = true
+  trackAction('checkin_claim', { rank: entry.value.rank, amount: entry.value.amount })
   try {
     const response = await claim()
     entry.value = response.entry
@@ -430,6 +452,16 @@ onBeforeUnmount(() => {
     </div>
 
     <div ref="contentEl" class="home-content-container">
+      <!-- 未登录体验模式常驻提示 -->
+      <div v-if="isAnonymous" class="anon-mode-banner" data-interactive>
+        <span class="anon-mode-badge">体验</span>
+        <span class="anon-mode-text">
+          当前为体验模式，打卡<strong>不计排名、不发放积分</strong>
+        </span>
+        <RouterLink class="anon-mode-login" :to="loginUrl('/')">
+          登录后正常打卡
+        </RouterLink>
+      </div>
       <!-- 限时积分活动横幅 -->
       <div v-if="activityBanner" class="activity-banner" data-interactive>
         <span class="activity-banner-badge">限时</span>
@@ -787,6 +819,50 @@ onBeforeUnmount(() => {
 }
 .activity-banner-text { flex: 1 1 auto; }
 .activity-banner-text strong { color: #d9480f; font-size: 16px; margin: 0 2px; }
+
+/* 未登录体验模式常驻横幅 */
+.anon-mode-banner {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 16px;
+  border-radius: 12px;
+  background: linear-gradient(90deg, rgba(59, 130, 246, 0.12), rgba(13, 148, 136, 0.12));
+  border: 1px solid rgba(59, 130, 246, 0.4);
+  color: #1e4e79;
+  font-size: 14px;
+  line-height: 1.4;
+}
+.anon-mode-badge {
+  flex: 0 0 auto;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: #3b82f6;
+  color: #fff;
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 1px;
+}
+.anon-mode-text { flex: 1 1 auto; }
+.anon-mode-text strong { color: #1d4ed8; }
+.anon-mode-login {
+  flex: 0 0 auto;
+  padding: 4px 12px;
+  border-radius: 8px;
+  background: #2563eb;
+  color: #fff;
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
+  text-decoration: none;
+  transition: background 0.2s;
+}
+.anon-mode-login:hover { background: #1d4ed8; }
+@media (max-width: 560px) {
+  .anon-mode-banner { flex-wrap: wrap; }
+  .anon-mode-text { flex: 1 1 100%; order: 2; }
+  .anon-mode-login { order: 3; }
+}
 
 /* ================= 核心呼吸舞台 ================= */
 .breathing-hero-stage {

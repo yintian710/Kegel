@@ -1,5 +1,6 @@
 import { createRouter, createWebHistory } from 'vue-router'
 import { applyDocumentPreferences } from '../composables/usePreferences'
+import { trackRoute } from '../composables/useTelemetry'
 
 const router = createRouter({
   history: createWebHistory(import.meta.env.BASE_URL),
@@ -73,8 +74,9 @@ const router = createRouter({
   ],
 })
 
-router.afterEach((to) => {
+router.afterEach((to, from) => {
   applyDocumentPreferences(String(to.meta.title ?? ''), String(to.meta.description ?? ''))
+  trackRoute(to.path, from.path === to.path ? undefined : from.path)
 })
 
 // 预取所有页面组件 chunk：应用空闲后把所有懒加载页面在后台下载好，

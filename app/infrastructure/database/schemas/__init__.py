@@ -11,6 +11,7 @@ from app.infrastructure.database.schemas.credits import PointsLedger, PointsWall
 from app.infrastructure.database.schemas.donation import DonationOrder, DonationSettlement
 from app.infrastructure.database.schemas.practice import PracticeTrigger, TrainingRecord
 from app.infrastructure.database.schemas.shop import ShopProduct, ShopPurchase
+from app.infrastructure.database.schemas.telemetry import TelemetryEvent
 
 __all__ = [
     "CheckinSetting", "Day", "Entry", "PracticeSession", "Review", "Visit",
@@ -19,4 +20,5 @@ __all__ = [
     "DonationOrder", "DonationSettlement",
     "PracticeTrigger", "TrainingRecord",
     "ShopProduct", "ShopPurchase",
+    "TelemetryEvent",
 ]

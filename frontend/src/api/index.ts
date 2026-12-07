@@ -438,8 +438,35 @@ export const donations = {
   get: (config?: RequestConfig) => get<DonationsData>('/donations', config),
   create: (amount: string, config?: RequestConfig) => post<DonationCreateData>('/donations/create', { amount }, config),
 }
+export type TelemetryKind = 'enter' | 'leave' | 'pointer' | 'action' | 'visibility'
+export interface TelemetryEventInput {
+  kind: TelemetryKind
+  event: string
+  path?: string
+  detail?: Record<string, unknown> | unknown[] | null
+  ts?: number
+}
+export interface AdminTelemetryEvent {
+  id: string
+  kind: TelemetryKind
+  event: string
+  path: string
+  detail: string
+  client_ts: string
+  created_at: string
+}
+export interface AdminTelemetryData {
+  user_id: string
+  day: string
+  count: number
+  events: AdminTelemetryEvent[]
+}
+export const telemetry = {
+  report: (events: TelemetryEventInput[], config?: RequestConfig) => post<{ accepted: number }>('/telemetry/events', { events }, config),
+}
 export const admin = {
   overview: (config?: RequestConfig) => get<AdminOverviewData>('/admin', config),
+  telemetry: (userId: string, day: string, limit = 500, config?: RequestConfig) => get<AdminTelemetryData>('/admin/telemetry', { ...config, params: { ...config?.params, user_id: userId, day, limit } }),
   users: (q: string, config?: RequestConfig) => get<AdminUsersData>('/admin/users', { ...config, params: { ...config?.params, q } }),
   userCheckins: (userId: string, limit = 60, config?: RequestConfig) => get<AdminUserCheckinsData>(`/admin/users/${encodeURIComponent(userId)}/checkins`, { ...config, params: { ...config?.params, limit } }),
   open: (config?: RequestConfig) => post<EmptyData>('/admin/open', {}, config),

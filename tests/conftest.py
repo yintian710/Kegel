@@ -45,7 +45,7 @@ START = 1792972800.0  # Asia/Shanghai 2026-10-26 08:00
 TABLES = ("checkin_settings, days, visits, reviews, sessions, entries, points_wallets, points_ledger, "
           "practice_triggers, training_records, shop_products, shop_purchases, donation_orders, donation_settlements, "
           "title_defs, title_content, user_titles, user_title_state, title_draw_batches, title_draws, "
-          "title_crafts, title_ticket_ledger, title_config, bets, bet_pools, workday_calendar")
+          "title_crafts, title_ticket_ledger, title_config, bets, bet_pools, workday_calendar, telemetry_events")
 
 
 @pytest.fixture(scope="session")
