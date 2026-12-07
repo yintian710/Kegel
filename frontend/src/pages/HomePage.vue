@@ -256,7 +256,14 @@ async function pollStatus(): Promise<void> {
 }
 
 async function advance(): Promise<void> {
-  if (busy.value || completed.value) return
+  if (busy.value) return
+  // 打卡完成后：点击任意位置或按空格即可领取赠礼
+  if (completed.value) {
+    if (entry.value && entry.value.reward_status === 'unclaimed') {
+      await claimReward()
+    }
+    return
+  }
   // 打卡前先判断登录态：未登录时明确告知这是「体验模式」，不计排名与积分，并给出登录入口。
   // 保留匿名可走完流程，仅首次点击提示一次，不自动跳转、不阻断体验。
   if (!statusData.value?.user && !anonNoticeShown.value) {
@@ -570,6 +577,10 @@ onBeforeUnmount(() => {
         <!-- 快捷操作提示 -->
         <div class="stage-sub-hint">
           <span v-if="!completed">按 <kbd>Space</kbd> 空格键或点击屏幕任意位置进入下一步</span>
+          <span v-else-if="entry && entry.reward_status === 'unclaimed'" class="text-success">
+            🎉 今日打卡达成！按 <kbd>Space</kbd> 空格键或点击任意位置即可领取赠礼
+          </span>
+          <span v-else-if="entry" class="text-success">✓ 赠礼已到账，今日打卡任务完成！</span>
           <span v-else class="text-success">🎉 今日打卡任务已顺利达成！请在右侧赠礼栏领取赠礼。</span>
         </div>
       </section>
@@ -697,7 +708,7 @@ onBeforeUnmount(() => {
           </div>
 
           <!-- 打卡结算领奖区 (当用户已完成打卡时高亮) -->
-          <div v-if="entry" class="claim-action-panel">
+          <div v-if="entry" class="claim-action-panel" :class="{ 'is-unclaimed': entry.reward_status === 'unclaimed' }">
             <div class="claim-info">
               <div class="claim-rank">
                 今日排名：<strong v-if="entry.skipped">不计入排名</strong><strong v-else>第 {{ entry.rank }} 位</strong>
@@ -717,6 +728,9 @@ onBeforeUnmount(() => {
             <div v-else class="claimed-badge">
               ✓ 赠礼已到账
             </div>
+            <p v-if="entry.reward_status === 'unclaimed'" class="claim-tap-hint">
+              按 <kbd>Space</kbd> 或点击任意位置也可领取
+            </p>
           </div>
 
           <div v-else-if="!statusData?.user" class="login-prompt-box">
@@ -1406,6 +1420,42 @@ onBeforeUnmount(() => {
   padding: 8px 16px;
   font-size: 13px;
   white-space: nowrap;
+}
+
+.claim-action-panel.is-unclaimed {
+  flex-wrap: wrap;
+  border-color: var(--primary);
+  box-shadow: 0 0 0 0 rgba(13, 148, 136, 0.45);
+  animation: claim-pulse 1.8s ease-out infinite;
+}
+
+.claim-action-panel.is-unclaimed .claim-submit-btn {
+  padding: 10px 20px;
+  font-size: 14px;
+  font-weight: 700;
+}
+
+.claim-tap-hint {
+  flex-basis: 100%;
+  margin: 4px 0 0;
+  font-size: 12px;
+  color: var(--text-muted);
+  text-align: center;
+}
+
+.claim-tap-hint kbd {
+  display: inline-block;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--bg-subtle);
+  border: 1px solid var(--primary-border);
+  font-size: 11px;
+}
+
+@keyframes claim-pulse {
+  0% { box-shadow: 0 0 0 0 rgba(13, 148, 136, 0.45); }
+  70% { box-shadow: 0 0 0 8px rgba(13, 148, 136, 0); }
+  100% { box-shadow: 0 0 0 0 rgba(13, 148, 136, 0); }
 }
 
 .claimed-badge {
