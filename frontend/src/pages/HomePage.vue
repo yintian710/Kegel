@@ -155,6 +155,16 @@ const topEntries = computed(() => {
   return statusData.value?.leaderboard || []
 })
 
+// 限时积分活动横幅：仅当活动生效（处于窗口内）时展示
+const activityBanner = computed(() => {
+  const act = statusData.value?.activity
+  if (!act || !act.active) return null
+  return {
+    name: act.name,
+    factor: Math.round((act.multiplier_bp / 10000) * 100) / 100,
+  }
+})
+
 // 打卡送抽卡券档位（后端 ticket_reward_tiers）
 const ticketTypeLabel: Record<string, string> = { single: '单抽券', ten: '十连券', hundred: '百连券' }
 const ticketRewardRules = computed(() => {
@@ -322,7 +332,13 @@ async function claimReward(): Promise<void> {
     }
     identity.setWallet(response.wallet)
     const ticketPart = grantedSingleTickets.value > 0 ? `，并获赠 ${grantedSingleTickets.value} 张单抽券` : ''
-    notify(`🎉 赠礼领取成功，积分已存入您的钱包${ticketPart}！`)
+    if (response.activity_applied) {
+      const factor = Math.round(((response.activity_bp ?? 10000) / 10000) * 100) / 100
+      const name = response.activity_name ? `「${response.activity_name}」` : ''
+      notify(`🎉 限时活动${name} ×${factor} 加成生效，本次到账 ${response.credited_amount ?? response.entry.amount} 积分${ticketPart}！`)
+    } else {
+      notify(`🎉 赠礼领取成功，积分已存入您的钱包${ticketPart}！`)
+    }
     playFeedbackSound('complete')
     triggerHaptic([30, 40, 30])
   } catch (error) {
@@ -406,6 +422,15 @@ onBeforeUnmount(() => {
     </div>
 
     <div ref="contentEl" class="home-content-container">
+      <!-- 限时积分活动横幅 -->
+      <div v-if="activityBanner" class="activity-banner" data-interactive>
+        <span class="activity-banner-badge">限时</span>
+        <span class="activity-banner-text">
+          {{ activityBanner.name || '积分加成活动' }}
+          <strong>×{{ activityBanner.factor }}</strong>
+          积分加成进行中，领取打卡奖励即可享受
+        </span>
+      </div>
       <!-- 居中核心打卡舞台 (Hero Stage) -->
       <section class="breathing-hero-stage">
         <div
@@ -727,6 +752,32 @@ onBeforeUnmount(() => {
   flex-direction: column;
   gap: 36px;
 }
+
+/* ================= 限时积分活动横幅 ================= */
+.activity-banner {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 16px;
+  border-radius: 12px;
+  background: linear-gradient(90deg, rgba(255, 176, 88, 0.18), rgba(255, 108, 108, 0.16));
+  border: 1px solid rgba(255, 152, 92, 0.5);
+  color: #8a4a12;
+  font-size: 14px;
+  line-height: 1.4;
+}
+.activity-banner-badge {
+  flex: 0 0 auto;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: #ff8a3d;
+  color: #fff;
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 1px;
+}
+.activity-banner-text { flex: 1 1 auto; }
+.activity-banner-text strong { color: #d9480f; font-size: 16px; margin: 0 2px; }
 
 /* ================= 核心呼吸舞台 ================= */
 .breathing-hero-stage {

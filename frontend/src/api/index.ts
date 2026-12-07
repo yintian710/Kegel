@@ -77,6 +77,14 @@ export interface StatusData {
   equipped_title?: EquippedTitleBadge | null
   total_checkin_days?: number
   practice_total_seconds?: number
+  activity?: ActivityStatus
+}
+export interface ActivityStatus {
+  active: boolean
+  multiplier_bp: number
+  name: string
+  starts_at: number
+  ends_at: number
 }
 export interface EquippedTitleBadge {
   id: string
@@ -92,7 +100,15 @@ export interface SessionStartInput {
 }
 export interface SessionData { session: Session }
 export interface SessionCompleteData extends SessionData { entry: CheckinEntry }
-export interface ClaimData { entry: CheckinEntry; wallet: Wallet; quota: Quota }
+export interface ClaimData {
+  entry: CheckinEntry
+  wallet: Wallet
+  quota: Quota
+  credited_amount?: number
+  activity_applied?: boolean
+  activity_bp?: number
+  activity_name?: string
+}
 
 export interface PracticeLeaderboardItem { rank: number; username: string; count: number; duration_ms: number }
 export interface PracticeRecord {
@@ -248,7 +264,8 @@ export interface DonationsData {
 export interface DonationPayment { action: string; fields: Record<string, string> }
 export interface DonationCreateData { order: DonationOrder; payment: DonationPayment }
 
-export interface Settings { deadline: string; min_step_seconds: number; reward_tiers: RewardTier[]; ticket_reward_tiers: TicketRewardTier[]; condition_url: string; no_payout_user_ids: string[] }
+export interface ActivityConfig { enabled: boolean; multiplier_bp: number; starts_at: number; ends_at: number; name: string }
+export interface Settings { deadline: string; min_step_seconds: number; reward_tiers: RewardTier[]; ticket_reward_tiers: TicketRewardTier[]; condition_url: string; no_payout_user_ids: string[]; activity: ActivityConfig }
 export interface AdminVisit { user_id: string; username: string; count: number; last_seen: string; reason: string; approved: boolean | number }
 export interface AdminWallet { user_id: string; username: string; balance: number }
 export interface PracticeTrigger {

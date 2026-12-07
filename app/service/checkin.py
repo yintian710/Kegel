@@ -22,6 +22,8 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "condition_url": "",
     catalog.NO_PAYOUT_KEY: [],
     "ticket_reward_tiers": [],
+    # 限时积分活动：领取打卡奖励时若处于活动窗口内，对 entries.amount（基础+连续加成后总额）乘倍率。
+    "activity": {"enabled": False, "multiplier_bp": 10000, "starts_at": 0, "ends_at": 0, "name": ""},
 }
 
 
@@ -105,6 +107,29 @@ def validate_settings(body: dict[str, Any]) -> dict[str, Any]:
                 isinstance(item, str) and item.isascii() and item.isdecimal() and len(item) <= 20 for item in ids):
             raise APIError("不发货名单须为至多 200 个纯数字 LINUX DO 用户 ID")
         result[catalog.NO_PAYOUT_KEY] = list(dict.fromkeys(ids))
+    if "activity" in body:
+        activity = body["activity"]
+        if not isinstance(activity, dict):
+            raise APIError("活动配置格式错误")
+        if set(activity) - {"enabled", "multiplier_bp", "starts_at", "ends_at", "name"}:
+            raise APIError("活动配置包含不支持的项")
+        enabled = activity.get("enabled", False)
+        if type(enabled) is not bool:
+            raise APIError("活动开关需为布尔值")
+        multiplier_bp = activity.get("multiplier_bp", 10000)
+        if type(multiplier_bp) is not int or not 10000 <= multiplier_bp <= 50000:
+            raise APIError("活动倍率需为 10000–50000 的整数（万分比，10000=1倍）")
+        starts_at = activity.get("starts_at", 0)
+        ends_at = activity.get("ends_at", 0)
+        if type(starts_at) is not int or type(ends_at) is not int or starts_at < 0 or ends_at < 0:
+            raise APIError("活动起止时间格式错误")
+        if starts_at >= ends_at:
+            raise APIError("活动结束时间需晚于开始时间")
+        name = activity.get("name", "") or ""
+        if not isinstance(name, str) or len(name) > 30:
+            raise APIError("活动名称需为至多 30 字的文本")
+        result["activity"] = {"enabled": enabled, "multiplier_bp": multiplier_bp,
+                              "starts_at": starts_at, "ends_at": ends_at, "name": name.strip()}
     return result
 
 
@@ -204,6 +229,20 @@ def _streak_bonus_percent(streak_days: int) -> int:
 def _apply_streak_bonus(amount: int, bonus_percent: int) -> int:
     return amount * (100 + bonus_percent) // 100
 
+
+def _activity_active(activity: dict | None, now: float) -> bool:
+    """限时积分活动在「领取」时刻是否生效（enabled 且当前落在窗口内）。"""
+    if not activity or not activity.get("enabled"):
+        return False
+    starts_at = activity.get("starts_at") or 0
+    ends_at = activity.get("ends_at") or 0
+    return starts_at <= now <= ends_at
+
+
+def _apply_activity_bonus(amount: int, multiplier_bp: int) -> int:
+    """对打卡奖励总额按万分比倍率放大，向下取整。"""
+    return amount * multiplier_bp // 10000
+
 # ── 视图 ──────────────────────────────────────────────────────────────────────
 
 def entry_view(row: dict | None, streak_days: int | None = None) -> dict | None:
@@ -272,11 +311,18 @@ async def status_view(user: dict | None, now: float, subject: str = "") -> dict:
               "completed_at": timeutil.iso_time(row["completed_at"])}
              for row in await fetch("SELECT rank,user_id,username,amount,reward_status,completed_at FROM entries "
                                     "WHERE day=$1 ORDER BY rank", day["day"])]
+    activity = config.get("activity") or {}
+    activity_active = _activity_active(activity, now)
     return {"user": user, "day": day["day"], "is_open": day["opened_at"] is not None,
             "opened_at": timeutil.iso_time(day["opened_at"]), "open_reason": day["open_reason"],
             "deadline": config["deadline"], "timezone": Settings.SITE_TZ_NAME,
             "min_step_seconds": config["min_step_seconds"], "reward_tiers": config["reward_tiers"],
             "ticket_reward_tiers": config["ticket_reward_tiers"],
+            "activity": {"active": activity_active,
+                         "multiplier_bp": int(activity.get("multiplier_bp") or 10000),
+                         "name": activity.get("name") or "",
+                         "starts_at": activity.get("starts_at") or 0,
+                         "ends_at": activity.get("ends_at") or 0},
             "wallet": await credits.wallet_view(identity) if user else None,
             "quota": await catalog.quota_view(day["day"]), "oauth_ready": Settings.oauth_ready(),
             "total": (await fetch_one("SELECT COUNT(*) AS n FROM entries WHERE day=$1", day["day"]))["n"],
@@ -459,9 +505,21 @@ async def claim(user: dict) -> dict:
         row = await _entry(today, user["id"])
         if not row:
             raise APIError("请先完成打卡练习", 409)
+        activity = (await get_settings()).get("activity") or {}
+        activity_applied = False
+        activity_bp = 10000
+        activity_name = ""
+        credited_amount = int(row["amount"])
         if row["reward_status"] == "unclaimed":
             await practice.verify(row["flow_id"], user["id"], today, row["completed_at"])
-            await credits.credit_checkin(user, row["amount"], f"{today}:{user['id']}", now)
+            # 限时积分活动：仅在「领取」时刻处于活动窗口内时，对 entries.amount 乘倍率入账（只结算一次，幂等）。
+            credited_amount = int(row["amount"])
+            if _activity_active(activity, now):
+                activity_applied = True
+                activity_bp = int(activity.get("multiplier_bp") or 10000)
+                activity_name = activity.get("name") or ""
+                credited_amount = _apply_activity_bonus(credited_amount, activity_bp)
+            await credits.credit_checkin(user, credited_amount, f"{today}:{user['id']}", now)
             await execute("UPDATE entries SET reward_status='credited',claimed_at=$1 WHERE day=$2 AND user_id=$3",
                           now, today, user["id"])
             row = await _entry(today, user["id"])
@@ -471,7 +529,9 @@ async def claim(user: dict) -> dict:
             await titles.grant_checkin_tickets(user["id"], ranks.get(user["id"]) or int(row["rank"]), today, now)
         streak_days = await _workday_streak(user["id"], today)
         return {"entry": entry_view(row, streak_days), "wallet": await credits.wallet_view(user["id"]),
-                "quota": await catalog.quota_view(today)}
+                "quota": await catalog.quota_view(today),
+                "credited_amount": credited_amount, "activity_applied": activity_applied,
+                "activity_bp": activity_bp, "activity_name": activity_name}
 
 
 async def upload_training_record(user: dict, body: dict) -> dict:
