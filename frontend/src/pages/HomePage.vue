@@ -162,8 +162,16 @@ const activityBanner = computed(() => {
   return {
     name: act.name,
     factor: Math.round((act.multiplier_bp / 10000) * 100) / 100,
+    multiplierBp: act.multiplier_bp,
   }
 })
+
+// 排行榜奖励展示：活动生效时按当前倍率预估加成后金额（实际以领取时为准），并给出倍率用于标注
+function rewardDisplay(amount: number): { amount: number; factor: number | null } {
+  const banner = activityBanner.value
+  if (!banner || amount <= 0) return { amount, factor: null }
+  return { amount: Math.floor((amount * banner.multiplierBp) / 10000), factor: banner.factor }
+}
 
 // 打卡送抽卡券档位（后端 ticket_reward_tiers）
 const ticketTypeLabel: Record<string, string> = { single: '单抽券', ten: '十连券', hundred: '百连券' }
@@ -591,8 +599,9 @@ onBeforeUnmount(() => {
               </div>
 
               <!-- 奖励积分 -->
-              <div class="reward-points">
-                +{{ item.amount }} 分
+              <div class="reward-points" :class="{ 'is-boosted': rewardDisplay(item.amount).factor }">
+                <span v-if="rewardDisplay(item.amount).factor" class="reward-boost-tag">×{{ rewardDisplay(item.amount).factor }}</span>
+                +{{ rewardDisplay(item.amount).amount }} 分
               </div>
 
               <!-- 完成绿色对勾 -->
@@ -1164,6 +1173,20 @@ onBeforeUnmount(() => {
   color: var(--primary);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
+}
+
+.reward-points.is-boosted { color: #d9480f; }
+
+.reward-boost-tag {
+  display: inline-block;
+  margin-right: 4px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: #ff8a3d;
+  color: #fff;
+  font-size: 11px;
+  font-weight: 700;
+  vertical-align: 1px;
 }
 
 .check-mark {
