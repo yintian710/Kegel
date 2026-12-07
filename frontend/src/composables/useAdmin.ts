@@ -3,6 +3,7 @@ import {
   admin,
   ApiError,
   loginUrl,
+  type ActivityConfig,
   type AdminOverviewData,
   type AdminUser,
   type AdminVisit,
@@ -169,7 +170,6 @@ export function useAdmin() {
 
   function saveRewards(tiers: RewardTier[]): void {
     if (!data.value) return
-    const settings = data.value.settings
     ask({
       title: '保存排名赠礼',
       description: '修改排名赠礼会调整用户每日打卡可领取的站内积分。',
@@ -177,7 +177,7 @@ export function useAdmin() {
       secret: true,
       success: '排名赠礼已保存',
       run: (secret) => admin.saveSettings(
-        { ...settings, reward_tiers: tiers, secondary_secret: secret, secondary_password: secret },
+        { reward_tiers: tiers, secondary_secret: secret, secondary_password: secret },
         headers(secret),
       ),
     })
@@ -185,7 +185,6 @@ export function useAdmin() {
 
   function saveTicketRewards(tiers: TicketRewardTier[]): void {
     if (!data.value) return
-    const settings = data.value.settings
     ask({
       title: '保存打卡送券赠礼',
       description: '修改打卡送抽卡券规则，用户完成打卡后按名次自动发放对应券。',
@@ -193,7 +192,7 @@ export function useAdmin() {
       secret: true,
       success: '打卡送券赠礼已保存',
       run: (secret) => admin.saveSettings(
-        { ...settings, ticket_reward_tiers: tiers, secondary_secret: secret, secondary_password: secret },
+        { ticket_reward_tiers: tiers, secondary_secret: secret, secondary_password: secret },
         headers(secret),
       ),
     })
@@ -213,8 +212,25 @@ export function useAdmin() {
     })
   }
 
-  function review(visit: AdminVisit): void {
+  function saveActivity(activity: ActivityConfig): void {
+    if (!data.value) return
+    const factor = Math.round((activity.multiplier_bp / 10000) * 100) / 100
     ask({
+      title: '保存限时积分活动',
+      description: activity.enabled
+        ? `活动开启：领取打卡奖励时按 ${factor} 倍发放基础积分（含连续加成）。以领取时刻是否在窗口内判定。`
+        : '活动关闭：领取打卡奖励将按原始积分发放。',
+      check: '我已核对活动倍率与起止时间，确认保存生效。',
+      secret: true,
+      success: '限时积分活动已保存',
+      run: (secret) => admin.saveSettings(
+        { activity, secondary_secret: secret, secondary_password: secret },
+        headers(secret),
+      ),
+    })
+  }
+
+  function review(visit: AdminVisit): void {    ask({
       title: '批准异常访问',
       description: `批准 ${visit.username ? '@' + visit.username : '匿名访客'} 的打卡资格？标记原因：${visit.reason}`,
       check: '我已核实访问行为，确认解除限制。',
@@ -398,7 +414,7 @@ export function useAdmin() {
     uncertainOrders, flaggedVisits, todoCount,
     toast, dismissToast, init, reload,
     ask, cancelAsk, confirmAsk,
-    saveBase, saveRewards, saveTicketRewards, saveNoPayout, review, openToday,
+    saveBase, saveRewards, saveTicketRewards, saveNoPayout, saveActivity, review, openToday,
     saveProduct, archiveProduct, reconcile, checkOrder, checkAll,
     search, openCredit, closeCredit, submitCredit, openDetail, closeDetail,
   }
