@@ -679,6 +679,31 @@ onBeforeUnmount(() => {
             </div>
           </div>
 
+          <!-- 打卡结算领奖区：未领取时置顶高亮，方便第一时间看到并领取 -->
+          <div
+            v-if="entry && entry.reward_status === 'unclaimed'"
+            class="claim-action-panel is-unclaimed claim-action-panel--top"
+          >
+            <div class="claim-info">
+              <div class="claim-rank">
+                今日排名：<strong v-if="entry.skipped">不计入排名</strong><strong v-else>第 {{ entry.rank }} 位</strong>
+              </div>
+              <div class="claim-pts">赠礼积分：<strong>{{ entry.amount }} 积分</strong></div>
+              <div v-if="grantedSingleTickets > 0" class="claim-pts claim-ticket">赠送抽卡券：<strong>{{ grantedSingleTickets }} 单抽券</strong></div>
+            </div>
+            <button
+              class="btn-primary claim-submit-btn"
+              type="button"
+              :disabled="busy"
+              @click="claimReward"
+            >
+              {{ busy ? '领取中…' : '立即领取赠礼' }}
+            </button>
+            <p class="claim-tap-hint">
+              按 <kbd>Space</kbd> 或点击任意位置也可领取
+            </p>
+          </div>
+
           <!-- 阶梯奖励列表 -->
           <div class="rewards-tiers-list">
             <div
@@ -715,8 +740,8 @@ onBeforeUnmount(() => {
             <span class="my-tickets-value">{{ singleTickets }} 单抽券</span>
           </div>
 
-          <!-- 打卡结算领奖区 (当用户已完成打卡时高亮) -->
-          <div v-if="entry" class="claim-action-panel" :class="{ 'is-unclaimed': entry.reward_status === 'unclaimed' }">
+          <!-- 打卡结算领奖区 (已领取时在下方展示到账状态) -->
+          <div v-if="entry && entry.reward_status !== 'unclaimed'" class="claim-action-panel">
             <div class="claim-info">
               <div class="claim-rank">
                 今日排名：<strong v-if="entry.skipped">不计入排名</strong><strong v-else>第 {{ entry.rank }} 位</strong>
@@ -724,21 +749,9 @@ onBeforeUnmount(() => {
               <div class="claim-pts">赠礼积分：<strong>{{ entry.amount }} 积分</strong></div>
               <div v-if="grantedSingleTickets > 0" class="claim-pts claim-ticket">赠送抽卡券：<strong>{{ grantedSingleTickets }} 单抽券</strong></div>
             </div>
-            <button
-              v-if="entry.reward_status === 'unclaimed'"
-              class="btn-primary claim-submit-btn"
-              type="button"
-              :disabled="busy"
-              @click="claimReward"
-            >
-              {{ busy ? '领取中…' : '立即领取赠礼' }}
-            </button>
-            <div v-else class="claimed-badge">
+            <div class="claimed-badge">
               ✓ 赠礼已到账
             </div>
-            <p v-if="entry.reward_status === 'unclaimed'" class="claim-tap-hint">
-              按 <kbd>Space</kbd> 或点击任意位置也可领取
-            </p>
           </div>
 
           <div v-else-if="!statusData?.user" class="login-prompt-box">
@@ -1435,6 +1448,12 @@ onBeforeUnmount(() => {
   border-color: var(--primary);
   box-shadow: 0 0 0 0 rgba(13, 148, 136, 0.45);
   animation: claim-pulse 1.8s ease-out infinite;
+}
+
+/* 未领取时置顶显示：取消底部吸底，与标题/列表保持自然间距 */
+.claim-action-panel--top {
+  margin-top: 12px;
+  margin-bottom: 4px;
 }
 
 .claim-action-panel.is-unclaimed .claim-submit-btn {
