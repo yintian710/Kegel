@@ -23,6 +23,7 @@ const expiresAt = ref(0)
 const showResult = ref(false)
 const completionKind = ref<CompletionKind>(null)
 const anonNoticeShown = ref(false)
+const notOpenNoticeShown = ref(false)
 const notice = ref('')
 const footerError = ref('')
 const now = ref(Date.now())
@@ -263,6 +264,13 @@ async function advance(): Promise<void> {
       await claimReward()
     }
     return
+  }
+  // 未开放时点击打卡：像「体验模式」一样只提示一次，不阻断流程（可正常体验，只是不计入排名与积分）
+  if (!statusData.value?.is_open && !notOpenNoticeShown.value) {
+    notOpenNoticeShown.value = true
+    const openAt = statusData.value?.deadline ?? '22:00'
+    notify(`今日打卡尚未开放（将于 ${openAt} 开放）：现在可以体验，但不会计入排名与领取积分。`)
+    trackAction('checkin_not_open_notice')
   }
   // 打卡前先判断登录态：未登录时明确告知这是「体验模式」，不计排名与积分，并给出登录入口。
   // 保留匿名可走完流程，仅首次点击提示一次，不自动跳转、不阻断体验。
