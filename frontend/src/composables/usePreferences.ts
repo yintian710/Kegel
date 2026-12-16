@@ -8,6 +8,7 @@ export interface GlobalPreferences {
   notifyHalfHour: boolean
   theme: 'light' | 'dark' | 'system'
   soundEnabled: boolean
+  showMotion: boolean
   hapticEnabled: boolean
 }
 
@@ -18,6 +19,7 @@ const DEFAULTS: Readonly<GlobalPreferences> = Object.freeze({
   notifyHalfHour: false,
   theme: 'system',
   soundEnabled: true,
+  showMotion: false,
   hapticEnabled: true,
 })
 
@@ -44,6 +46,7 @@ function normalize(candidate: Record<string, unknown>): GlobalPreferences {
     notifyHalfHour: candidate.notifyHalfHour === true || DEFAULTS.notifyHalfHour,
     theme: validTheme,
     soundEnabled: candidate.soundEnabled !== false,
+    showMotion: candidate.showMotion === true,
     hapticEnabled: candidate.hapticEnabled !== false,
   }
 }

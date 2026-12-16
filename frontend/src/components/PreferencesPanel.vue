@@ -109,7 +109,13 @@ async function requestPermission(): Promise<void> {
 
       <!-- 声音与触感反馈 -->
       <div class="pref-section">
-        <label class="preference-field-title">反馈与音效</label>
+        <label class="preference-field-title">反馈与动作引导</label>
+        <div class="pref-switch-row">
+          <label class="preference-check">
+            <input v-model="preferences.showMotion" type="checkbox" @change="save" />
+            <span>打卡和练习时显示动作示意图</span>
+          </label>
+        </div>
         <div class="pref-switch-row">
           <label class="preference-check">
             <input v-model="preferences.soundEnabled" type="checkbox" @change="save" />

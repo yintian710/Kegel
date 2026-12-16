@@ -11,7 +11,9 @@ import {
 } from '../composables/useLocalPractice'
 import { useBodyAttributes } from '../composables/useBodyAttributes'
 import ScrollTable from '../components/ScrollTable.vue'
-import { ft, playFeedbackSound, triggerHaptic } from '../composables/usePreferences'
+import ActionGuide from '../components/ActionGuide.vue'
+import PelvicMotion from '../components/PelvicMotion.vue'
+import { ft, preferences, playFeedbackSound, triggerHaptic } from '../composables/usePreferences'
 
 useBodyAttributes({
   class: ['stage-wrap', 'practice-page'],
@@ -30,8 +32,9 @@ const syncing = ref(false)
 const autoPaused = ref(false)
 const showResult = ref(false)
 const notice = ref('')
-const remaining = ref(0)
 const now = ref(Date.now())
+const remainingMs = computed(() => Math.max(0, (activeSession.value?.ready_at ?? 0) - now.value))
+const remaining = computed(() => Math.ceil(remainingMs.value / 1000))
 const zenMode = ref(false)
 const activeSettingsTab = ref<'presets' | 'custom'>('presets')
 const trainingTab = ref<'daily' | 'all' | 'records'>('daily')
@@ -78,7 +81,7 @@ const completed = computed(() => showResult.value || Boolean(activeSession.value
 // 连续平滑进度 (0 -> 1)
 const smoothProgress = computed(() => {
   const session = activeSession.value
-  if (!session || remaining.value <= 0 || completed.value) return 0
+  if (!session || completed.value) return 0
   const duration = session.interval_seconds * 1000
   const startsAt = session.ready_at - duration
   const elapsed = Math.max(0, now.value - startsAt)
@@ -134,7 +137,7 @@ const hint = computed(() => {
   if (busy.value) return '正在记录，请稍候…'
   if (autoPaused.value) return '自动练习已暂停，点击下方按钮继续'
   if (!activeSession.value) return settings.value.mode === 'auto' ? '点击下方开始练习，或按空格键启动' : '点击页面或按空格键开始第 1 组'
-  if (remaining.value > 0) return phase.value ? `第 ${step.value + 1} 组 · ${phase.value.text} · 剩余 ` : '本组还剩 '
+  if (remaining.value > 0) return `第 ${step.value + 1} / ${repetitions.value} 组 · 本组剩余 ${remaining.value} 秒`
   if (activeSession.value.mode === 'auto' && step.value < repetitions.value - 1) return '正在自动进入下一组…'
   if (step.value < repetitions.value - 1) return `按空格键或点击屏幕，进入第 ${step.value + 2} 组`
   return `${repetitions.value} 组完成，正在确认记录…`
@@ -216,9 +219,11 @@ function notify(message: string): void {
 
 function applySession(session: LocalPracticeSession): void {
   activeSession.value = session
-  remaining.value = Math.max(0, Math.ceil(session.wait_seconds))
+  now.value = session.paused_at ?? Date.now()
   showResult.value = session.completed
-  if (session.completed) autoPaused.value = false
+  autoPaused.value = session.paused_at !== undefined
+  if (rafId) cancelAnimationFrame(rafId)
+  if (!session.completed && !autoPaused.value) rafId = requestAnimationFrame(stepSmooth)
 }
 
 function reset(message?: string): void {
@@ -226,7 +231,7 @@ function reset(message?: string): void {
   activeSession.value = null
   showResult.value = false
   autoPaused.value = false
-  remaining.value = 0
+  if (rafId) cancelAnimationFrame(rafId)
   if (message) notify(message)
 }
 
@@ -359,16 +364,25 @@ function updatePhaseText(idx: number, e: Event): void {
   commitSettings({ phaseNames: names })
 }
 
-function stepSmooth(): void {
-  now.value = Date.now()
-  if (activeSession.value && remaining.value > 0 && !completed.value) {
-    rafId = requestAnimationFrame(stepSmooth)
-  }
+function togglePause(): void {
+  if (!activeSession.value || busy.value) return
+  const session = localPractice.togglePause(activeSession.value.token)
+  if (session) applySession(session)
+  else reset('本轮已失效，请重新开始。')
 }
 
-function kickRaf(): void {
-  if (rafId) cancelAnimationFrame(rafId)
-  rafId = requestAnimationFrame(stepSmooth)
+function stepSmooth(): void {
+  const session = activeSession.value
+  if (!session || completed.value || autoPaused.value) return
+  now.value = Date.now()
+  if (session.expires_at <= now.value) {
+    reset('十分钟未进入下一次，本轮已失效，请从第 1 组重新开始。')
+    return
+  }
+  if (remainingMs.value > 0 || busy.value || document.hidden) {
+    rafId = requestAnimationFrame(stepSmooth)
+  } else if (session.step === session.repetitions - 1) void completeSession()
+  else if (session.mode === 'auto') void stepSession()
 }
 
 async function begin(): Promise<void> {
@@ -376,7 +390,6 @@ async function begin(): Promise<void> {
   playFeedbackSound('step')
   triggerHaptic(30)
   applySession(localPractice.start(settings.value, training.value?.user?.id))
-  kickRaf()
 }
 
 async function stepSession(): Promise<void> {
@@ -387,7 +400,6 @@ async function stepSession(): Promise<void> {
     applySession(localPractice.step(session.token))
     playFeedbackSound('step')
     triggerHaptic(30)
-    kickRaf()
   } catch (error) {
     autoPaused.value = session.mode === 'auto'
     notify(errorMessage(error))
@@ -511,25 +523,20 @@ onMounted(() => {
   const saved = localPractice.view()
   if (saved) {
     applySession(saved)
-    if (!saved.completed && saved.ready_at > Date.now()) kickRaf()
   }
   void refreshTraining(true)
   poller = window.setInterval(() => {
     if (!document.hidden) void refreshTraining()
   }, 20_000)
   ticker = window.setInterval(() => {
-    now.value = Date.now()
     const session = activeSession.value
-    remaining.value = session ? Math.max(0, Math.ceil((session.ready_at - now.value) / 1000)) : 0
     document.body.dataset.step = String(step.value)
     if (!session || completed.value || busy.value) return
-    if (session.expires_at <= now.value) {
+    if (session.expires_at <= Date.now()) {
       reset('十分钟未进入下一次，本轮已失效，请从第 1 组重新开始。')
       return
     }
-    if (autoPaused.value || document.hidden || now.value < session.ready_at) return
-    if (session.step === session.repetitions - 1) void completeSession()
-    else if (session.mode === 'auto') void stepSession()
+
   }, 250)
 })
 
@@ -602,6 +609,13 @@ onBeforeUnmount(() => {
         @click="stageClick"
         @keydown="stageKey"
       >
+        <div v-if="!completed" class="mode-switch-pill view-switch" role="group" aria-label="练习显示方式" data-interactive>
+          <button v-for="(label, i) in ['倒计时', '动作动画']" :key="label" type="button"
+            class="mode-switch-btn" :class="{ active: !!settings.motionView === Boolean(i) }"
+            :aria-pressed="!!settings.motionView === Boolean(i)" @click="commitSettings({ motionView: Boolean(i) })">
+            {{ label }}
+          </button>
+        </div>
         <!-- 状态 A: 尚未开始 (准备卡片，对齐设计图) -->
         <div v-if="!activeSession && !completed" class="stage-view-ready">
           <div class="ready-hero-content">
@@ -630,6 +644,7 @@ onBeforeUnmount(() => {
               >
                 ▶ 开始本轮训练
               </button>
+              <ActionGuide :settings="settings" />
               <span class="key-hint-text">按 <kbd>Space</kbd> 空格键亦可开始</span>
             </div>
           </div>
@@ -653,7 +668,20 @@ onBeforeUnmount(() => {
 
         <!-- 状态 B: 正在训练中 (动态呼吸环舞台) -->
         <div v-else-if="!completed" class="stage-view-active">
-          <div
+          <div v-if="settings.motionView && activeSession" class="motion-stage" :style="{ '--motion-color': phase?.color ?? 'var(--primary)' }">
+            <div class="motion-meta">
+              <span>第 {{ step + 1 }} / {{ repetitions }} 组</span>
+              <span>本组剩余 <b>{{ (Math.ceil(remainingMs / 100) / 10).toFixed(1) }}</b> 秒</span>
+            </div>
+            <PelvicMotion :progress="smoothProgress" :lift-end="activeSession.lift_end" :relax-end="activeSession.relax_end" />
+            <div class="motion-track" aria-hidden="true">
+              <span :style="{ width: activeSession.lift_end + '%' }" />
+              <span :style="{ width: (activeSession.relax_end - activeSession.lift_end) + '%' }" />
+              <span :style="{ width: (100 - activeSession.relax_end) + '%' }" />
+              <i :style="{ left: smoothProgress * 100 + '%' }" />
+            </div>
+          </div>
+          <div v-else
             class="practice-ring-card"
             :class="{
               'phase-lift': phase?.index === 0,
@@ -697,9 +725,16 @@ onBeforeUnmount(() => {
                 第 {{ step + 1 }} / {{ repetitions }} 组 · {{ phase?.text ?? '就绪' }}
               </span>
               <div class="ring-countdown-digits">
-                00:0{{ remaining }}
+                00:{{ String(remaining).padStart(2, '0') }}
               </div>
-              <div class="ring-phase-action" :style="{ color: phase?.color || 'var(--text-main)' }">
+              <PelvicMotion
+                v-if="preferences.showMotion && phase && activeSession"
+                :progress="smoothProgress"
+                :lift-end="activeSession.lift_end"
+                :relax-end="activeSession.relax_end"
+                :style="{ color: phase.color }"
+              />
+              <div v-else class="ring-phase-action" :style="{ color: phase?.color || 'var(--text-main)' }">
                 {{ phase ? phase.text : (activeSession ? '进入下一组' : '开始') }}
               </div>
             </div>
@@ -707,7 +742,10 @@ onBeforeUnmount(() => {
 
           <!-- 提示与当前说明 -->
           <h2 class="active-prompt-title">{{ prompt }}</h2>
-          <p class="active-hint-sub">{{ hint }}</p>
+          <p v-if="settings.motionView && phase && !autoPaused" class="active-hint-sub">
+            {{ ['轻轻向内上提，自然呼吸', '慢慢松开，回到原位', '充分放松，准备下一组'][phase.index] }}
+          </p>
+          <p v-else class="active-hint-sub">{{ hint }}</p>
 
           <!-- 组数进度节点 -->
           <div class="practice-steps-dots" aria-label="训练进度">
@@ -730,7 +768,7 @@ onBeforeUnmount(() => {
               v-if="activeSession?.mode === 'auto'"
               class="btn-secondary control-pill"
               type="button"
-              @click="autoPaused = !autoPaused"
+              @click="togglePause"
             >
               {{ autoPaused ? '▶ 继续自动练习' : '⏸ 暂停自动计时' }}
             </button>
@@ -1400,6 +1438,7 @@ onBeforeUnmount(() => {
 }
 
 .plan-actions-row {
+  flex-wrap: wrap;
   display: flex;
   align-items: center;
   gap: 16px;
@@ -1463,6 +1502,36 @@ onBeforeUnmount(() => {
   justify-content: center;
   text-align: center;
   width: 100%;
+}
+
+.view-switch { align-self: center; margin-bottom: 24px; z-index: 3; }
+.motion-stage { width: min(100%, 350px); margin-bottom: 20px; }
+.motion-meta {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  color: var(--text-muted);
+  font-size: 14px;
+}
+.motion-meta b { font-size: 24px; color: var(--text-main); font-variant-numeric: tabular-nums; }
+.motion-stage .pelvis {
+  width: 100%;
+  color: var(--motion-color);
+  background: radial-gradient(ellipse, color-mix(in srgb, var(--motion-color) 12%, transparent), transparent 70%);
+}
+.motion-track { display: flex; position: relative; height: 6px; margin: 10px 5px; }
+.motion-track span:nth-child(1) { background: #10b981; }
+.motion-track span:nth-child(2) { background: #3b82f6; }
+.motion-track span:nth-child(3) { background: #f59e0b; }
+.motion-track i {
+  position: absolute;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: var(--text-main);
+  border: 2px solid var(--bg-card);
 }
 
 .practice-ring-card {

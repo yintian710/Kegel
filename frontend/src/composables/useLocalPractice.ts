@@ -4,6 +4,7 @@ const PREFERENCES_KEY = 'practice_preferences_v1'
 const TRAINING_KEY = 'local_training_v1'
 
 export interface PracticePreferences {
+  motionView?: boolean
   mode: 'manual' | 'auto'
   repetitions: number
   intervalSeconds: number
@@ -30,6 +31,7 @@ export interface LocalPracticeSession {
   lift_end: number
   relax_end: number
   phase_names: [string, string, string]
+  paused_at?: number
   ready_at: number
   expires_at: number
   ended_at?: number
@@ -77,6 +79,7 @@ export function readPracticePreferences(): PracticePreferences {
   const liftEnd = integer(saved.liftEnd, 0, 100, defaults.liftEnd)
   const names = Array.isArray(saved.phaseNames) ? saved.phaseNames : []
   return {
+    motionView: saved.motionView === true,
     mode: saved.mode === 'manual' ? 'manual' : 'auto',
     repetitions: integer(saved.repetitions, 1, 20, defaults.repetitions),
     intervalSeconds: integer(saved.intervalSeconds, 2, 10, defaults.intervalSeconds),
@@ -109,7 +112,7 @@ export function useLocalPractice() {
     if (!session || (!session.completed && session.expires_at <= Date.now())) return null
     return {
       ...session, eligible: false,
-      wait_seconds: session.completed ? 0 : Math.max(0, (session.ready_at - Date.now()) / 1000),
+      wait_seconds: session.completed ? 0 : Math.max(0, (session.ready_at - (session.paused_at ?? Date.now())) / 1000),
       expires_in: session.completed ? null : Math.max(0, (session.expires_at - Date.now()) / 1000),
     }
   }
@@ -127,6 +130,18 @@ export function useLocalPractice() {
     }
     save()
     return view()!
+  }
+  const togglePause = (token: string) => {
+    const session = record.session
+    if (!session || session.token !== token || session.completed || session.mode !== 'auto' || !view()) return null
+    const now = Date.now()
+    if (session.paused_at === undefined) session.paused_at = now
+    else {
+      session.ready_at += now - session.paused_at
+      delete session.paused_at
+    }
+    save()
+    return view()
   }
   const current = (token: string) => {
     const active = view()
@@ -149,8 +164,9 @@ export function useLocalPractice() {
     if (!active || active.token !== token || !record.session) throw new Error('本轮训练已失效，请重新开始。')
     const session = record.session
     if (!session.completed) {
-      if (!abandon && (session.step !== session.repetitions - 1 || session.ready_at > Date.now())) throw new Error('请先完成本轮全部训练次数。')
-      const completed = Math.min(session.repetitions, session.step + (Date.now() >= session.ready_at ? 1 : 0))
+      if (!abandon && (session.step !== session.repetitions - 1 || active.wait_seconds > 0)) throw new Error('请先完成本轮全部训练次数。')
+      const completed = Math.min(session.repetitions, session.step + (active.wait_seconds === 0 ? 1 : 0))
+      delete session.paused_at
       session.abandoned = abandon
       session.completed_repetitions = completed
       session.completed = true
@@ -184,5 +200,5 @@ export function useLocalPractice() {
     if (record.session?.round_id === roundId) record.session.upload_error = message
     save()
   }
-  return { status, view, start, step, complete, reset, pending, bindOwner, uploaded, rejected }
+  return { status, view, start, togglePause, step, complete, reset, pending, bindOwner, uploaded, rejected }
 }

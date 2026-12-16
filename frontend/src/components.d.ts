@@ -11,6 +11,7 @@ export {}
 /* prettier-ignore */
 declare module 'vue' {
   export interface GlobalComponents {
+    ActionGuide: typeof import('./components/ActionGuide.vue')['default']
     AdminConfirm: typeof import('./components/AdminConfirm.vue')['default']
     AdminCreditDialog: typeof import('./components/AdminCreditDialog.vue')['default']
     AdminDashboard: typeof import('./components/AdminDashboard.vue')['default']
@@ -28,6 +29,7 @@ declare module 'vue' {
     NConfigProvider: typeof import('naive-ui')['NConfigProvider']
     NDialogProvider: typeof import('naive-ui')['NDialogProvider']
     NMessageProvider: typeof import('naive-ui')['NMessageProvider']
+    PelvicMotion: typeof import('./components/PelvicMotion.vue')['default']
     PracticeSettings: typeof import('./components/PracticeSettings.vue')['default']
     PreferencesPanel: typeof import('./components/PreferencesPanel.vue')['default']
     RouterLink: typeof import('vue-router')['RouterLink']

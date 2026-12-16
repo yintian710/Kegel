@@ -2,7 +2,9 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { claim, loginUrl, session as sessionApi, status as getStatus, visit, type CheckinEntry, type Session, type StatusData } from '../api'
 import { useBodyAttributes } from '../composables/useBodyAttributes'
-import { ft, playFeedbackSound, preferenceQuery, triggerHaptic } from '../composables/usePreferences'
+import ActionGuide from '../components/ActionGuide.vue'
+import PelvicMotion from '../components/PelvicMotion.vue'
+import { ft, preferences, playFeedbackSound, preferenceQuery, triggerHaptic } from '../composables/usePreferences'
 import { useIdentity } from '../composables/useIdentity'
 import { readPracticePreferences } from '../composables/useLocalPractice'
 import { trackAction } from '../composables/useTelemetry'
@@ -81,7 +83,7 @@ const currentPhase = computed(() => {
       name: names[0] || '提～',
       color: '#10b981', // 翡翠绿
       glow: 'rgba(16, 185, 129, 0.45)',
-      hint: '吸气并轻收 · 维持向上',
+      hint: '轻轻上提 · 自然呼吸',
     }
   } else if (percent < relaxEnd) {
     return {
@@ -89,7 +91,7 @@ const currentPhase = computed(() => {
       name: names[1] || '放松',
       color: '#3b82f6', // 湛蓝
       glow: 'rgba(59, 130, 246, 0.45)',
-      hint: '呼气缓慢放松 · 保持平稳',
+      hint: '慢慢松开 · 自然呼吸',
     }
   } else {
     return {
@@ -128,7 +130,7 @@ const breathingStateHint = computed(() => {
   if (busy.value) return '正在记录，请稍候…'
   if (!activeSession.value) return '点击开始第 1 次提肛'
   if (remaining.value > 0) {
-    return currentPhase.value ? currentPhase.value.hint : '吸气并轻收... 维持向上'
+    return currentPhase.value ? currentPhase.value.hint : '轻轻上提 · 自然呼吸'
   }
   if (step.value < repetitions.value - 1) return `点击进入第 ${step.value + 2} 次`
   return `${repetitions.value} 次完成，正在确认记录…`
@@ -533,7 +535,14 @@ onBeforeUnmount(() => {
           <div class="ring-inner-box">
             <!-- 顶部动作/健康状态图标 -->
             <div class="ring-icon-box">
-              <span v-if="completed">🎉</span>
+              <PelvicMotion
+                v-if="preferences.showMotion && currentPhase && !completed"
+                :progress="smoothProgress"
+                :lift-end="userPreferences.liftEnd ?? 45"
+                :relax-end="userPreferences.relaxEnd ?? 85"
+                :style="{ color: currentPhase.color }"
+              />
+              <span v-else-if="completed">🎉</span>
               <span v-else-if="activeSession && remaining > 0">{{ currentPhase?.index === 0 ? '🫁' : currentPhase?.index === 1 ? '🌊' : '✨' }}</span>
               <span v-else>🌿</span>
             </div>
@@ -581,6 +590,8 @@ onBeforeUnmount(() => {
             <span class="dot-text">第 {{ idx }} 组</span>
           </div>
         </div>
+
+        <ActionGuide v-if="!activeSession || completed" />
 
         <!-- 快捷操作提示 -->
         <div class="stage-sub-hint">
