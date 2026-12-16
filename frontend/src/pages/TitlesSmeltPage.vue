@@ -303,8 +303,8 @@ onMounted(async () => {
   cursor: pointer;
   transition: all 0.15s ease;
 }
-.smelt-seg-btn:hover { border-color: var(--primary-border); color: var(--primary); }
-.smelt-seg-btn.on { background: var(--primary); border-color: var(--primary); color: #fff; }
+.smelt-seg-btn:not(.on):enabled:hover { border-color: var(--primary-border); color: var(--primary-hover); }
+.smelt-seg-btn.on { background: var(--primary-hover); border-color: var(--primary-hover); color: var(--bg-card); }
 .smelt-select {
   width: 100%;
   padding: 9px 12px;
