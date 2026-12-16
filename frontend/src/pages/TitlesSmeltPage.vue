@@ -44,6 +44,7 @@ const materialTitles = computed(() => owned.value.filter((c) => c.rarity === inp
 // 定向熔炼的目标：目标等级的全部可上架称号
 const targetTitles = computed(() => (data.value?.collection ?? []).filter((c) => c.rarity === outputRarity.value))
 const equippedId = computed(() => data.value?.equipped_title_id)
+const keepOneOnFill = ref(false)
 // 装备中的称号熔炼后至少保留 1 张，可用的最多个数要扣除
 function maxPick(item: TitleItem): number {
   return Math.max(0, item.copies - (equippedId.value === item.id ? 1 : 0))
@@ -104,14 +105,15 @@ function quickFill(): void {
   let left = needCount.value
   for (const item of materialTitles.value) {
     if (left <= 0) break
-    const take = Math.min(maxPick(item), left)
+    const available = keepOneOnFill.value ? Math.max(0, item.copies - 1) : maxPick(item)
+    const take = Math.min(available, left)
     if (take > 0) {
       next[item.id] = take
       left -= take
     }
   }
   picked.value = next
-  if (left > 0) notify(`材料不足，还差 ${left} 张 ${inputRarity.value}`)
+  if (left > 0) notify(`${keepOneOnFill.value ? '每种保留 1 张后，' : ''}材料不足，还差 ${left} 张 ${inputRarity.value}`)
 }
 
 async function submit(): Promise<void> {
@@ -221,6 +223,10 @@ onMounted(async () => {
               <h2 class="smelt-card-title">选择材料（需要 {{ needCount }} 张 {{ inputRarity }}）</h2>
               <div class="smelt-pick-actions">
                 <span class="smelt-pick-count">已选 {{ pickedCount }} / {{ needCount }}</span>
+                <label class="smelt-keep-one" title="自动补满时，每种称号至少保留 1 张。手动选择不受影响。">
+                  <input v-model="keepOneOnFill" type="checkbox" :disabled="busy" />
+                  每种保留 1 张
+                </label>
                 <button class="btn-secondary btn-sm" type="button" :disabled="busy" @click="quickFill">自动补满</button>
                 <button class="btn-secondary btn-sm" type="button" :disabled="busy || !pickedCount" @click="resetPick">清空</button>
               </div>
@@ -316,7 +322,13 @@ onMounted(async () => {
   font-size: 14px;
 }
 .smelt-hint { margin: 0; font-size: 12px; color: var(--text-dim); }
-.smelt-pick-actions { display: flex; align-items: center; gap: 8px; }
+.smelt-pick-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.smelt-keep-one { display: inline-flex; align-items: center; gap: 5px; font-size: 13px; color: var(--text-main); cursor: pointer; }
+.smelt-keep-one input { margin: 0; accent-color: var(--primary); cursor: inherit; }
+@media (max-width: 460px) {
+  .smelt-pick-actions { display: grid; grid-template-columns: auto auto; width: 100%; }
+  .smelt-keep-one { justify-self: end; }
+}
 .smelt-pick-count { font-size: 12px; font-weight: 700; color: var(--primary); }
 .smelt-empty { padding: 24px; text-align: center; color: var(--text-dim); font-size: 13px; }
 .smelt-material-list { display: flex; flex-direction: column; gap: 8px; margin-top: 12px; max-height: 340px; overflow-y: auto; scrollbar-width: thin; }

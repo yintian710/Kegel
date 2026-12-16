@@ -59,6 +59,7 @@ const smeltMode = ref<'random' | 'target'>('random')
 const smeltPick = ref<Record<string, number>>({})
 const smeltTargetId = ref<string>('')
 
+const keepOneOnFill = ref(false)
 function smeltMaxPick(item: TitleItem): number {
   // 装备中的称号熔炼后至少保留 1 张
   return Math.max(0, item.copies - (data.value?.equipped_title_id === item.id ? 1 : 0))
@@ -103,11 +104,12 @@ function quickFillSmelt(): void {
   let left = smeltNeed.value
   for (const item of smeltMaterials.value) {
     if (left <= 0) break
-    const take = Math.min(smeltMaxPick(item), left)
+    const available = keepOneOnFill.value ? Math.max(0, item.copies - 1) : smeltMaxPick(item)
+    const take = Math.min(available, left)
     if (take > 0) { next[item.id] = take; left -= take }
   }
   smeltPick.value = next
-  if (left > 0) notify(`材料不足，还差 ${left} 张 ${smeltInput.value}`)
+  if (left > 0) notify(`${keepOneOnFill.value ? '每种保留 1 张后，' : ''}材料不足，还差 ${left} 张 ${smeltInput.value}`)
 }
 async function submitSmelt(): Promise<void> {
   if (busy.value || !smeltCanSubmit.value) return
@@ -1024,6 +1026,10 @@ onUnmounted(() => {
               <h2 class="smelt-card-title">选择材料（需要 {{ smeltNeed }} 张 {{ smeltInput }}）</h2>
               <div class="smelt-pick-actions">
                 <span class="smelt-pick-count">已选 {{ smeltPickedCount }} / {{ smeltNeed }}</span>
+                <label class="smelt-keep-one" title="自动补满时，每种称号至少保留 1 张。手动选择不受影响。">
+                  <input v-model="keepOneOnFill" type="checkbox" :disabled="busy" />
+                  每种保留 1 张
+                </label>
                 <button class="btn-secondary btn-sm" type="button" :disabled="busy" @click="quickFillSmelt">自动补满</button>
                 <button class="btn-secondary btn-sm" type="button" :disabled="busy || !smeltPickedCount" @click="smeltPick = {}">清空</button>
               </div>
@@ -2564,7 +2570,7 @@ onUnmounted(() => {
 
 @media (max-width: 900px) {
   .titles-master-detail-grid {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
   .draw-arena-card {
     grid-template-columns: 1fr;
@@ -2817,7 +2823,13 @@ onUnmounted(() => {
 .smelt-dropdown-option-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .smelt-dropdown-option-tag { font-size: 11px; color: var(--text-dim); white-space: nowrap; }
 .smelt-hint { margin: 0; font-size: 12px; color: var(--text-dim); }
-.smelt-pick-actions { display: flex; align-items: center; gap: 8px; }
+.smelt-pick-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.smelt-keep-one { display: inline-flex; align-items: center; gap: 5px; font-size: 13px; color: var(--text-main); cursor: pointer; }
+.smelt-keep-one input { margin: 0; accent-color: var(--primary); cursor: inherit; }
+@media (max-width: 460px) {
+  .smelt-pick-actions { display: grid; grid-template-columns: auto auto; width: 100%; }
+  .smelt-keep-one { justify-self: end; }
+}
 .smelt-pick-count { font-size: 12px; font-weight: 700; color: var(--primary); }
 .smelt-empty { padding: 24px; text-align: center; color: var(--text-dim); font-size: 13px; }
 .smelt-material-list { display: flex; flex-direction: column; gap: 8px; margin-top: 12px; max-height: 340px; overflow-y: auto; scrollbar-width: thin; }
