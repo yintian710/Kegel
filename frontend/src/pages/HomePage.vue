@@ -163,6 +163,10 @@ const topEntries = computed(() => {
   return statusData.value?.leaderboard || []
 })
 
+// 今日开放状态：未开放时展示待开放横幅，开放后改为标签文案（默认按未开放处理，避免闪出已开放）
+const checkinOpen = computed(() => Boolean(statusData.value?.is_open))
+const openTimeText = computed(() => statusData.value?.deadline ?? '22:00')
+
 // 限时积分活动横幅：仅当活动生效（处于窗口内）时展示
 const activityBanner = computed(() => {
   const act = statusData.value?.activity
@@ -479,6 +483,13 @@ onBeforeUnmount(() => {
           登录后正常打卡
         </RouterLink>
       </div>
+      <!-- 未开放打卡横幅：开放后消失 -->
+      <div v-if="statusData && !checkinOpen" class="not-open-banner" role="status" data-interactive>
+        <span class="not-open-banner-badge">未开放</span>
+        <span class="not-open-banner-text">
+          今日打卡尚未开放，开放时间：<strong>{{ openTimeText }}</strong>。开放前可先体验练习（不计排名与积分）
+        </span>
+      </div>
       <!-- 限时积分活动横幅 -->
       <div v-if="activityBanner" class="activity-banner" data-interactive>
         <span class="activity-banner-badge">限时</span>
@@ -685,8 +696,8 @@ onBeforeUnmount(() => {
               <span class="bento-icon">🎁</span>
               <h2 class="bento-title">今日打卡赠礼</h2>
             </div>
-            <div class="deadline-pill">
-              🕒 开放打卡时间 {{ statusData?.deadline ?? '22:00' }}
+            <div class="deadline-pill" :class="{ 'is-open': checkinOpen }">
+              🕒 {{ checkinOpen ? `打卡已开放，开放时间：${openTimeText}` : `开放打卡时间 ${openTimeText}` }}
             </div>
           </div>
 
@@ -839,6 +850,34 @@ onBeforeUnmount(() => {
   flex-direction: column;
   gap: 36px;
 }
+
+/* ================= 未开放打卡横幅 ================= */
+.not-open-banner {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 16px;
+  border-radius: 12px;
+  background: linear-gradient(90deg, rgba(148, 163, 184, 0.16), rgba(251, 191, 36, 0.16));
+  border: 1px solid rgba(251, 191, 36, 0.45);
+  color: #6b4a12;
+  font-size: 14px;
+  line-height: 1.4;
+}
+.not-open-banner-badge {
+  flex: 0 0 auto;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: #f59e0b;
+  color: #fff;
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 1px;
+}
+.not-open-banner-text { flex: 1 1 auto; }
+.not-open-banner-text strong { color: #b45309; font-size: 15px; margin: 0 2px; }
+[data-theme="dark"] .not-open-banner { color: #fde68a; border-color: rgba(251, 191, 36, 0.35); }
+[data-theme="dark"] .not-open-banner-text strong { color: #fbbf24; }
 
 /* ================= 限时积分活动横幅 ================= */
 .activity-banner {
@@ -1331,6 +1370,11 @@ onBeforeUnmount(() => {
   background: var(--bg-subtle);
   padding: 3px 8px;
   border-radius: var(--radius-pill);
+}
+.deadline-pill.is-open {
+  color: var(--primary-hover);
+  background: var(--primary-light);
+  font-weight: 600;
 }
 
 .rewards-tiers-list {
