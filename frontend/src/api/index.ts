@@ -1,4 +1,5 @@
 import { http, type RequestConfig } from './http'
+import type { RhythmConfig as RhythmGameConfig } from '../composables/rhythmScoring'
 
 export interface User {
   id: string
@@ -117,7 +118,7 @@ export interface PracticeRecord {
   ended_at: number
   repetitions: number
   interval_seconds: number
-  mode: 'manual' | 'auto'
+  mode: 'manual' | 'auto' | 'rhythm'
 }
 export interface PracticeData {
   user: User | null
@@ -265,7 +266,7 @@ export interface DonationPayment { action: string; fields: Record<string, string
 export interface DonationCreateData { order: DonationOrder; payment: DonationPayment }
 
 export interface ActivityConfig { enabled: boolean; multiplier_bp: number; starts_at: number; ends_at: number; name: string }
-export interface Settings { deadline: string; min_step_seconds: number; reward_tiers: RewardTier[]; ticket_reward_tiers: TicketRewardTier[]; condition_url: string; no_payout_user_ids: string[]; activity: ActivityConfig }
+export interface Settings { deadline: string; min_step_seconds: number; reward_tiers: RewardTier[]; ticket_reward_tiers: TicketRewardTier[]; condition_url: string; no_payout_user_ids: string[]; activity: ActivityConfig; rhythm: RhythmConfig }
 export interface AdminVisit { user_id: string; username: string; count: number; last_seen: string; reason: string; approved: boolean | number }
 export interface AdminWallet { user_id: string; username: string; balance: number }
 export interface PracticeTrigger {
@@ -460,6 +461,41 @@ export interface AdminTelemetryData {
   day: string
   count: number
   events: AdminTelemetryEvent[]
+}
+
+// ── 节奏挑战（怡情） ──────────────────────────────────────────────────────────
+export type RhythmConfig = RhythmGameConfig & {
+  reward: {
+    cap_bp: number
+    attempt_tiers: Array<{ through: number; bp: number }>
+    rest_bp: number
+    week_multiplier: number
+    month_multiplier: number
+  }
+}
+export interface RhythmBoardRow { rank: number; user_id: string; username: string; score: number; duration_ms: number; tier: number; passed_notes: number; day: string; earned: number }
+export interface RhythmBoardScope { period: string; ranked: boolean; rows: RhythmBoardRow[]; mine: RhythmBoardRow | null; total: number }
+export interface RhythmDayReward {
+  period: string; day: string; ranked: boolean; attempts: number; best_score: number; best_eligible: number
+  checkin_points: number; cap: number; amount: number; claimed: boolean; claimable: boolean; next_coef_bp: number
+}
+export interface RhythmPeriodReward { period: string; amount: number; claimed: boolean; claimable: boolean; champion: string | null; is_champion: boolean }
+export interface RhythmRewards { day: RhythmDayReward; next: RhythmPeriodReward; week: RhythmPeriodReward; month: RhythmPeriodReward }
+export interface RhythmData {
+  config: RhythmConfig
+  day: string
+  board: { day: RhythmBoardScope; week: RhythmBoardScope; month: RhythmBoardScope }
+  rewards: RhythmRewards | null
+}
+export interface RhythmAttemptInput { client_id: string; duration_ms: number; passed_notes: number; score: number; tier: number; avg_score: number }
+export interface RhythmAttempt { id: string; day: string; attempt_no: number; score: number; duration_ms: number; passed_notes: number; avg_score: number; tier: number; coef_bp: number; eligible_points: number }
+export interface RhythmAttemptData { attempt: RhythmAttempt; rewards: RhythmRewards }
+export type RhythmRewardKind = 'day' | 'next' | 'week' | 'month'
+export interface RhythmClaimData { kind: RhythmRewardKind; period: string; credited: number; balance: number; rewards: RhythmRewards }
+export const rhythm = {
+  overview: (config?: RequestConfig) => get<RhythmData>('/rhythm', config),
+  submit: (input: RhythmAttemptInput, config?: RequestConfig) => post<RhythmAttemptData>('/rhythm/attempts', input, config),
+  claim: (input: { kind: RhythmRewardKind; period: string }, config?: RequestConfig) => post<RhythmClaimData>('/rhythm/rewards/claim', input, config),
 }
 export const telemetry = {
   report: (events: TelemetryEventInput[], config?: RequestConfig) => post<{ accepted: number }>('/telemetry/events', { events }, config),

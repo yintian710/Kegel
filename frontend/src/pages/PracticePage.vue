@@ -1,10 +1,12 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { RouterLink } from 'vue-router'
-import { ApiError, loginUrl, practice as practiceApi, type PracticeData } from '../api'
+import { ApiError, loginUrl, practice as practiceApi, rhythm as rhythmApi, type PracticeData } from '../api'
 import {
   readPracticePreferences,
   savePracticePreferences,
+  practiceFieldsFor,
+  RHYTHM_LIMITS,
   useLocalPractice,
   type LocalPracticeSession,
   type PracticePreferences,
@@ -13,6 +15,9 @@ import { useBodyAttributes } from '../composables/useBodyAttributes'
 import ScrollTable from '../components/ScrollTable.vue'
 import ActionGuide from '../components/ActionGuide.vue'
 import PelvicMotion from '../components/PelvicMotion.vue'
+import RhythmGame from '../components/RhythmGame.vue'
+import { DEFAULT_RHYTHM_CONFIG, normalizeRhythmConfig } from '../composables/rhythmScoring'
+import type { RhythmConfig, RhythmPhaseEvent, RoundPlan, RoundResult } from '../composables/rhythmScoring'
 import { ft, preferences, playFeedbackSound, triggerHaptic } from '../composables/usePreferences'
 
 useBodyAttributes({
@@ -53,6 +58,37 @@ function setRankMode(mode: 'count' | 'duration'): void {
 // 输入框本地草稿（用于支持用户在输入框里自由修改）
 const draftRepetitions = ref(String(settings.value.repetitions))
 const draftInterval = ref(String(settings.value.intervalSeconds))
+
+// ---------- 节奏模式（标准）：本页整段自管，不走本地会话 ----------
+const isRhythmStd = computed(() => settings.value.mode === 'rhythm' && settings.value.rhythmSub !== 'challenge')
+const isRhythmChallenge = computed(() => settings.value.mode === 'rhythm' && settings.value.rhythmSub === 'challenge')
+const rhythmGame = ref<InstanceType<typeof RhythmGame> | null>(null)
+const rhythmConfig = ref<RhythmConfig>(DEFAULT_RHYTHM_CONFIG)
+const rhythmRunning = ref(false)
+const rhythmPaused = ref(false)
+const rhythmIndex = ref(0)
+const rhythmTotal = ref(0)
+const rhythmScores = ref<RoundResult[]>([])
+const rhythmPhaseText = ref('')
+const rhythmDone = ref<{ passed: number; total: number; roundId: string | null; uploaded: boolean; error: string; aborted: boolean } | null>(null)
+let rhythmAbort = false
+let rhythmGone = false
+
+const rhythmPassScore = computed(() => rhythmConfig.value.pass_score)
+const rhythmDots = computed(() => Array.from({ length: rhythmRunning.value ? rhythmTotal.value : settings.value.repetitions }, (_, i) => rhythmScores.value[i] ?? null))
+const rhythmStatus = computed(() => {
+  if (rhythmRunning.value) {
+    if (rhythmPaused.value) return `第 ${rhythmIndex.value + 1} / ${rhythmTotal.value} 轮 · 已暂停`
+    return `第 ${rhythmIndex.value + 1} / ${rhythmTotal.value} 轮${rhythmPhaseText.value ? ` · ${rhythmPhaseText.value}` : ''}`
+  }
+  return `${settings.value.repetitions} 轮 · 每轮 ${settings.value.intervalSeconds} 秒 · ${rhythmPassScore.value} 分达标`
+})
+const rhythmPassedCount = computed(() => rhythmScores.value.filter(r => r.passed).length)
+const isRhythmMode = computed(() => settings.value.mode === 'rhythm')
+const maxRepetitions = computed(() => isRhythmMode.value ? RHYTHM_LIMITS.maxRepetitions : 20)
+const maxInterval = computed(() => isRhythmMode.value ? RHYTHM_LIMITS.maxSeconds : 10)
+const repetitionChoices = computed(() => isRhythmMode.value ? [3, 5, 8, 10] : [3, 5, 8, 10, 15, 20])
+const intervalChoices = computed(() => isRhythmMode.value ? [2, 3, 4, 5] : [3, 4, 5, 6, 8, 10])
 
 // 快捷预设配置
 const presets = [
@@ -274,20 +310,24 @@ async function syncTraining(retryRejected = false): Promise<void> {
 }
 
 function commitSettings(patch: Partial<PracticePreferences>): void {
-  const next = { ...settings.value, ...patch }
+  // 换方式时带上目标方式各自缓存的参数，互不覆盖。
+  const swap = patch.mode && patch.mode !== settings.value.mode ? practiceFieldsFor(patch.mode) : {}
+  const next = { ...settings.value, ...swap, ...patch }
   settings.value = next
+  draftRepetitions.value = String(next.repetitions)
+  draftInterval.value = String(next.intervalSeconds)
   savePracticePreferences(next)
   triggerHaptic()
 }
 
 function updateRepetitions(count: number): void {
-  const safe = Math.max(1, Math.min(20, count))
+  const safe = Math.max(1, Math.min(maxRepetitions.value, count))
   draftRepetitions.value = String(safe)
   commitSettings({ repetitions: safe })
 }
 
 function updateInterval(sec: number): void {
-  const safe = Math.max(2, Math.min(10, sec))
+  const safe = Math.max(2, Math.min(maxInterval.value, sec))
   draftInterval.value = String(safe)
   commitSettings({ intervalSeconds: safe })
 }
@@ -426,7 +466,7 @@ async function completeSession(): Promise<void> {
 }
 
 async function advance(): Promise<void> {
-  if (busy.value || completed.value || activeSession.value?.mode === 'auto') return
+  if (settings.value.mode === 'rhythm' || busy.value || completed.value || activeSession.value?.mode === 'auto') return
   if (activeSession.value && activeSession.value.expires_at <= Date.now()) {
     reset('十分钟未进入下一次，请从第 1 组重新开始。')
   }
@@ -491,6 +531,7 @@ function stageClick(event: MouseEvent): void {
 
 function stageKey(event: KeyboardEvent): void {
   if (
+    settings.value.mode === 'rhythm' ||
     event.repeat ||
     event.isComposing ||
     event.ctrlKey ||
@@ -505,6 +546,117 @@ function stageKey(event: KeyboardEvent): void {
   event.preventDefault()
   void advance()
 }
+
+function buildRhythmPlan(): RoundPlan | null {
+  const s = settings.value
+  if (s.liftEnd <= 0) {
+    notify(ft('节奏模式需要保留「提」阶段（比例大于 0%），请先调整三阶段比例。'))
+    return null
+  }
+  const sec = Math.min(RHYTHM_LIMITS.maxSeconds, s.intervalSeconds)
+  const parts: Array<{ kind: 'hold' | 'release'; seconds: number; label: string }> = [
+    { kind: 'hold', seconds: (sec * s.liftEnd) / 100, label: s.phaseNames[0] },
+    { kind: 'release', seconds: (sec * (s.relaxEnd - s.liftEnd)) / 100, label: s.phaseNames[1] },
+    { kind: 'release', seconds: (sec * (100 - s.relaxEnd)) / 100, label: s.phaseNames[2] },
+  ]
+  return { phases: parts.filter(p => p.seconds > 0) }
+}
+
+function onRhythmPhase(event: RhythmPhaseEvent): void {
+  rhythmPhaseText.value = event.label
+}
+
+const isCancelled = (error: unknown) => error instanceof Error && error.message === 'cancelled'
+const sleep = (ms: number) => new Promise<void>(resolve => window.setTimeout(resolve, ms))
+
+function syncRhythmUpload(): void {
+  const done = rhythmDone.value
+  if (!done?.roundId) return
+  done.uploaded = !localPractice.hasPending(done.roundId)
+  done.error = done.uploaded ? '' : localPractice.pendingError(done.roundId) || uploadError.value || trainingError.value
+}
+
+async function startRhythm(): Promise<void> {
+  if (rhythmRunning.value || !isRhythmStd.value) return
+  const plan = buildRhythmPlan()
+  if (!plan) return
+  const total = Math.min(RHYTHM_LIMITS.maxRepetitions, settings.value.repetitions)
+  const interval = Math.min(RHYTHM_LIMITS.maxSeconds, settings.value.intervalSeconds)
+  rhythmAbort = false
+  rhythmDone.value = null
+  rhythmScores.value = []
+  rhythmIndex.value = 0
+  rhythmTotal.value = total
+  rhythmPhaseText.value = ''
+  rhythmPaused.value = false
+  rhythmRunning.value = true
+  playFeedbackSound('step')
+  triggerHaptic(30)
+  const startedAt = Date.now()
+  try {
+    for (let i = 0; i < total && !rhythmAbort; i++) {
+      rhythmIndex.value = i
+      const game = rhythmGame.value
+      if (!game) break
+      try {
+        const play = game.playRound as (plan: RoundPlan, upcoming?: RoundPlan[]) => Promise<RoundResult>
+        rhythmScores.value = [...rhythmScores.value, await play(plan, Array.from({ length: total - i - 1 }, () => plan))]
+      } catch (error) {
+        if (isCancelled(error)) break
+        throw error
+      }
+      if (rhythmGone) return
+      if (i < total - 1) {
+        await sleep(1200)
+        while (rhythmPaused.value && !rhythmAbort && !rhythmGone) await sleep(200)
+      }
+    }
+  } catch (error) {
+    notify(errorMessage(error))
+  }
+  if (rhythmGone) return
+  rhythmRunning.value = false
+  rhythmPaused.value = false
+  rhythmPhaseText.value = ''
+  const passed = rhythmPassedCount.value
+  const played = rhythmScores.value.length
+  const done = { passed, total: played, roundId: null as string | null, uploaded: false, error: '', aborted: rhythmAbort }
+  if (passed > 0) {
+    playFeedbackSound('complete')
+    triggerHaptic([30, 60, 40])
+    done.roundId = localPractice.addRhythmRecord(
+      { started_at: startedAt, ended_at: Date.now(), repetitions: passed, interval_seconds: interval },
+      training.value?.user?.id,
+    )
+  }
+  rhythmDone.value = done
+  if (done.roundId) {
+    await refreshTraining(true)
+    if (!rhythmGone) syncRhythmUpload()
+  }
+}
+
+function toggleRhythmPause(): void {
+  const game = rhythmGame.value
+  if (!rhythmRunning.value || !game) return
+  if (rhythmPaused.value) game.resume()
+  else game.pause()
+  rhythmPaused.value = !rhythmPaused.value
+}
+
+function giveUpRhythm(): void {
+  if (!rhythmRunning.value) return
+  rhythmAbort = true
+  rhythmPaused.value = false
+  rhythmGame.value?.cancel()
+}
+
+async function uploadRhythm(): Promise<void> {
+  await upload()
+  syncRhythmUpload()
+}
+
+watch(isRhythmStd, on => { if (!on) giveUpRhythm() })
 
 function formatTime(value: number): string {
   return new Date(value).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai', hour12: false })
@@ -525,6 +677,7 @@ onMounted(() => {
     applySession(saved)
   }
   void refreshTraining(true)
+  rhythmApi.overview().then(data => { rhythmConfig.value = normalizeRhythmConfig(data.config) }).catch(() => { /* 离线/未登录沿用默认配置 */ })
   poller = window.setInterval(() => {
     if (!document.hidden) void refreshTraining()
   }, 20_000)
@@ -541,6 +694,8 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  rhythmGone = true
+  rhythmAbort = true
   if (ticker) clearInterval(ticker)
   if (poller) clearInterval(poller)
   if (noticeTimer) clearTimeout(noticeTimer)
@@ -609,15 +764,85 @@ onBeforeUnmount(() => {
         @click="stageClick"
         @keydown="stageKey"
       >
-        <div v-if="!completed" class="mode-switch-pill view-switch" role="group" aria-label="练习显示方式" data-interactive>
+        <div v-if="!completed && settings.mode !== 'rhythm'" class="mode-switch-pill view-switch" role="group" aria-label="练习显示方式" data-interactive>
           <button v-for="(label, i) in ['倒计时', '动作动画']" :key="label" type="button"
             class="mode-switch-btn" :class="{ active: !!settings.motionView === Boolean(i) }"
             :aria-pressed="!!settings.motionView === Boolean(i)" @click="commitSettings({ motionView: Boolean(i) })">
             {{ label }}
           </button>
         </div>
+        <!-- 节奏·标准：RhythmGame 接管舞台与空格键 -->
+        <div v-if="isRhythmStd" class="stage-view-rhythm" data-interactive>
+          <div class="rhythm-head">
+            <span class="plan-tag-badge">🎵 节奏跟练 · 标准</span>
+            <span class="rhythm-status-text">{{ rhythmStatus }}</span>
+          </div>
+
+          <RhythmGame ref="rhythmGame" :config="rhythmConfig" :show-figure="true" @phase="onRhythmPhase" />
+
+          <div class="practice-steps-dots" aria-label="节奏训练进度">
+            <span
+              v-for="(item, index) in rhythmDots"
+              :key="index"
+              class="step-dot-item"
+              :class="{
+                done: item?.passed,
+                fail: item && !item.passed,
+                current: !item && rhythmRunning && index === rhythmIndex
+              }"
+              :title="item ? `${item.score} 分` : ''"
+            >
+              {{ item ? (item.passed ? '✓' : '✗') : index + 1 }}
+            </span>
+          </div>
+          <p v-if="rhythmScores.length" class="rhythm-scores">
+            <span v-for="(item, index) in rhythmScores" :key="index" :class="item.passed ? 'ok' : 'bad'">
+              第{{ index + 1 }}轮 {{ item.score }}{{ item.passed ? ' ✓' : ' ✗' }}
+            </span>
+          </p>
+
+          <div v-if="rhythmDone" class="rhythm-result">
+            <template v-if="rhythmDone.passed > 0">
+              <strong>{{ rhythmDone.aborted ? '已提前结束' : '节奏训练完成' }}</strong>
+              <span>{{ rhythmDone.total }} 轮中 {{ rhythmDone.passed }} 轮达标（≥ {{ rhythmPassScore }} 分），计 {{ rhythmDone.passed }} 次。</span>
+              <span class="status-pill-badge" :class="{ ok: rhythmDone.uploaded }">
+                ● {{ rhythmDone.uploaded ? '训练记录已上传' : rhythmDone.error ? '上传未成功' : syncing ? '正在上传…' : '等待上传' }}
+              </span>
+              <span v-if="rhythmDone.error" class="status-note-text">{{ rhythmDone.error }}</span>
+              <button v-if="!rhythmDone.uploaded" class="btn-secondary control-pill" type="button" :disabled="syncing" @click="uploadRhythm">
+                {{ training?.user ? (syncing ? '正在同步…' : '立即上传云端 ☁️') : '登录后上传' }}
+              </button>
+            </template>
+            <template v-else>
+              <strong>{{ rhythmDone.total ? '本次没有达标的轮次' : '本次已放弃' }}</strong>
+              <span>{{ rhythmDone.total ? `需要至少 ${rhythmPassScore} 分才算一轮，不会上传记录。别灰心，再试一次吧。` : '未完成任何一轮，不上传记录。' }}</span>
+            </template>
+          </div>
+
+          <div class="stage-active-controls">
+            <button v-if="!rhythmRunning" class="btn-primary btn-start-practice" type="button" @click="startRhythm">
+              {{ rhythmDone ? '再练一轮 ➔' : '▶ 开始节奏训练' }}
+            </button>
+            <template v-else>
+              <button class="btn-secondary control-pill" type="button" @click="toggleRhythmPause">
+                {{ rhythmPaused ? '▶ 继续' : '⏸ 暂停' }}
+              </button>
+              <button class="btn-secondary control-pill text-danger" type="button" @click="giveUpRhythm">✕ 放弃本轮</button>
+            </template>
+          </div>
+          <p v-if="!rhythmRunning" class="key-hint-text">按住 <kbd>Space</kbd> 空格键「提」，松开放松；也可按住下方大按钮</p>
+        </div>
+
+        <!-- 节奏·挑战：入口在怡情页 -->
+        <div v-else-if="isRhythmChallenge" class="stage-view-rhythm rhythm-challenge" data-interactive>
+          <span class="plan-tag-badge">🎵 节奏跟练 · 挑战</span>
+          <h2 class="plan-hero-title">节奏挑战</h2>
+          <p class="plan-hero-desc">无尽谱面、难度逐级攀升，成绩计入怡情榜并可领取奖励。挑战在「怡情」页进行。</p>
+          <RouterLink class="btn-primary btn-start-practice" :to="{ path: '/bet', query: { sub: 'challenge' } }">前往怡情 · 节奏挑战</RouterLink>
+        </div>
+
         <!-- 状态 A: 尚未开始 (准备卡片，对齐设计图) -->
-        <div v-if="!activeSession && !completed" class="stage-view-ready">
+        <div v-else-if="!activeSession && !completed" class="stage-view-ready">
           <div class="ready-hero-content">
             <span class="plan-tag-badge">
               {{ settings.mode === 'auto' ? '⏱️ 自动连贯练习' : '🖱️ 手动空格推进' }}
@@ -855,11 +1080,33 @@ onBeforeUnmount(() => {
               >
                 自动
               </button>
+              <button
+                type="button"
+                class="mode-switch-btn"
+                :class="{ active: settings.mode === 'rhythm' }"
+                @click="commitSettings({ mode: 'rhythm' })"
+              >
+                节奏
+              </button>
             </div>
           </div>
 
+          <!-- 节奏子模式：标准 | 挑战 -->
+          <div v-if="settings.mode === 'rhythm'" class="mode-switch-pill rhythm-sub-switch" role="group" aria-label="节奏模式类型">
+            <button
+              v-for="[sub, label] in [['standard', '标准'], ['challenge', '挑战']] as const"
+              :key="sub"
+              type="button"
+              class="mode-switch-btn"
+              :class="{ active: (settings.rhythmSub ?? 'standard') === sub }"
+              @click="commitSettings({ rhythmSub: sub })"
+            >
+              {{ label }}
+            </button>
+          </div>
+
           <!-- 快捷预设胶囊列表 -->
-          <div class="presets-quick-bar">
+          <div v-show="!isRhythmChallenge" class="presets-quick-bar">
             <span class="presets-label">快捷方案：</span>
             <div class="presets-list">
               <button
@@ -876,16 +1123,16 @@ onBeforeUnmount(() => {
           </div>
 
           <!-- 参数调节表单 -->
-          <div class="config-fields-list">
+          <div v-show="!isRhythmChallenge" class="config-fields-list">
             <!-- 组数调节 -->
             <div class="config-field-group">
               <div class="field-label-row">
-                <span class="field-label">训练组数 (1–20 组)</span>
+                <span class="field-label">训练组数 ({{ isRhythmMode ? '节奏模式 1–10 组' : '1–20 组' }})</span>
                 <span class="field-current-val"><strong>{{ settings.repetitions }}</strong> 组</span>
               </div>
               <div class="number-chips-row">
                 <button
-                  v-for="num in [3, 5, 8, 10, 15, 20]"
+                  v-for="num in repetitionChoices"
                   :key="num"
                   type="button"
                   class="chip-btn"
@@ -900,12 +1147,12 @@ onBeforeUnmount(() => {
             <!-- 每组时长调节 -->
             <div class="config-field-group">
               <div class="field-label-row">
-                <span class="field-label">每组时长 (2–10 秒)</span>
+                <span class="field-label">每组时长 ({{ isRhythmMode ? '节奏模式 2–5 秒' : '2–10 秒' }})</span>
                 <span class="field-current-val"><strong>{{ settings.intervalSeconds }}</strong> 秒</span>
               </div>
               <div class="number-chips-row">
                 <button
-                  v-for="sec in [3, 4, 5, 6, 8, 10]"
+                  v-for="sec in intervalChoices"
                   :key="sec"
                   type="button"
                   class="chip-btn"
@@ -1184,7 +1431,7 @@ onBeforeUnmount(() => {
                 <td class="text-dim">{{ formatTime(record.ended_at) }}</td>
                 <td class="count-cell">{{ record.repetitions }} 次</td>
                 <td>
-                  <span class="mode-pill-badge">{{ record.mode === 'auto' ? '⏱️ 自动' : '🖱️ 手动' }}</span>
+                  <span class="mode-pill-badge">{{ record.mode === 'rhythm' ? '🎵 节奏' : record.mode === 'auto' ? '⏱️ 自动' : '🖱️ 手动' }}</span>
                 </td>
               </tr>
             </tbody>
@@ -1683,6 +1930,89 @@ onBeforeUnmount(() => {
   color: var(--primary);
   background: var(--primary-light);
   box-shadow: 0 0 0 3px rgba(13, 148, 136, 0.2);
+}
+
+.stage-active-controls {
+  flex-wrap: wrap;
+  justify-content: center;
+}
+
+.step-dot-item.fail {
+  background: #fee2e2;
+  border-color: #ef4444;
+  color: #dc2626;
+}
+
+.stage-view-rhythm {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 14px;
+}
+
+.rhythm-head {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.rhythm-status-text {
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--text-main);
+}
+
+.rhythm-scores {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 4px 12px;
+  margin: 0;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.rhythm-scores .ok {
+  color: var(--emerald);
+}
+
+.rhythm-scores .bad {
+  color: #ef4444;
+}
+
+.rhythm-result {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  padding: 12px 16px;
+  width: 100%;
+  text-align: center;
+  font-size: 13px;
+  color: var(--text-muted);
+  background: var(--bg-card-subtle);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+
+.rhythm-result strong {
+  font-size: 16px;
+  color: var(--text-main);
+}
+
+.rhythm-challenge {
+  align-items: flex-start;
+  padding: 12px 8px;
+  max-width: 520px;
+}
+
+.rhythm-sub-switch {
+  align-self: flex-start;
+  margin-bottom: 4px;
 }
 
 .stage-active-controls {

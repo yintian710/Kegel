@@ -32,6 +32,8 @@ declare module 'vue' {
     PelvicMotion: typeof import('./components/PelvicMotion.vue')['default']
     PracticeSettings: typeof import('./components/PracticeSettings.vue')['default']
     PreferencesPanel: typeof import('./components/PreferencesPanel.vue')['default']
+    RhythmChallenge: typeof import('./components/RhythmChallenge.vue')['default']
+    RhythmGame: typeof import('./components/RhythmGame.vue')['default']
     RouterLink: typeof import('vue-router')['RouterLink']
     RouterView: typeof import('vue-router')['RouterView']
     ScrollTable: typeof import('./components/ScrollTable.vue')['default']

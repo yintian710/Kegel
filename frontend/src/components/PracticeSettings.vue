@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, reactive, ref, watch } from 'vue'
 import type { PracticePreferences } from '../composables/useLocalPractice'
-import { savePracticePreferences } from '../composables/useLocalPractice'
+import { practiceFieldsFor, RHYTHM_LIMITS, savePracticePreferences } from '../composables/useLocalPractice'
 import { triggerHaptic } from '../composables/usePreferences'
 
 const props = defineProps<{ modelValue: PracticePreferences }>()
@@ -10,13 +10,16 @@ const emit = defineEmits<{ 'update:modelValue': [value: PracticePreferences] }>(
 const repetitionsInput = ref<HTMLInputElement>()
 const intervalInput = ref<HTMLInputElement>()
 const draft = reactive({ repetitions: String(props.modelValue.repetitions), interval: String(props.modelValue.intervalSeconds) })
+const isRhythm = computed(() => props.modelValue.mode === 'rhythm')
+const maxRepetitions = computed(() => isRhythm.value ? RHYTHM_LIMITS.maxRepetitions : 20)
+const maxSeconds = computed(() => isRhythm.value ? RHYTHM_LIMITS.maxSeconds : 10)
 const repetitionsError = computed(() => {
   const count = Number(draft.repetitions)
-  return count > 20 ? '最高 20 次' : Number.isInteger(count) && count >= 1 ? '' : '请输入 1–20 次的整数'
+  return count > maxRepetitions.value ? `最高 ${maxRepetitions.value} 次` : Number.isInteger(count) && count >= 1 ? '' : `请输入 1–${maxRepetitions.value} 次的整数`
 })
 const intervalError = computed(() => {
   const seconds = Number(draft.interval)
-  return Number.isInteger(seconds) && seconds >= 2 && seconds <= 10 ? '' : '时长需为 2–10 秒的整数'
+  return Number.isInteger(seconds) && seconds >= 2 && seconds <= maxSeconds.value ? '' : `时长需为 2–${maxSeconds.value} 秒的整数`
 })
 const phaseWidths = computed(() => [props.modelValue.liftEnd, props.modelValue.relaxEnd - props.modelValue.liftEnd, 100 - props.modelValue.relaxEnd])
 const phaseStyle = computed(() => ({ '--lift-end': `${props.modelValue.liftEnd}%`, '--relax-end': `${props.modelValue.relaxEnd}%` }))
@@ -28,7 +31,9 @@ const phaseAxis = computed(() => Array.from({ length: 6 }, (_, index) => `${Numb
 const activePhases = computed(() => props.modelValue.phaseNames.filter((_, index) => phaseWidths.value[index]! > 0).join('、'))
 
 function commit(patch: Partial<PracticePreferences>): void {
-  const next = { ...props.modelValue, ...patch }
+  // 换方式时带上目标方式各自缓存的参数，互不覆盖。
+  const swap = patch.mode && patch.mode !== props.modelValue.mode ? practiceFieldsFor(patch.mode) : {}
+  const next = { ...props.modelValue, ...swap, ...patch }
   emit('update:modelValue', next)
   savePracticePreferences(next)
   triggerHaptic()
@@ -96,30 +101,34 @@ watch(() => props.modelValue, value => {
             <input type="radio" name="practiceMode" value="auto" :checked="modelValue.mode === 'auto'" @change="commit({ mode: 'auto' })">
             <span>⏱️ 自动连贯计时</span>
           </label>
+          <label class="segmented-option" :class="{ selected: modelValue.mode === 'rhythm' }">
+            <input type="radio" name="practiceMode" value="rhythm" :checked="modelValue.mode === 'rhythm'" @change="commit({ mode: 'rhythm' })">
+            <span>🎵 节奏跟练</span>
+          </label>
         </div>
       </fieldset>
 
       <div class="preference-row">
         <label class="preference-field">
-          <span>练习次数（1–20 次）</span>
-          <input ref="repetitionsInput" v-model="draft.repetitions" class="input-text" type="number" inputmode="numeric" min="1" max="20" step="1" :aria-invalid="Boolean(repetitionsError)" aria-describedby="preferenceRepetitionsError" @input="updateNumbers">
+          <span>练习次数（1–{{ maxRepetitions }} 次{{ isRhythm ? '，节奏模式' : '' }}）</span>
+          <input ref="repetitionsInput" v-model="draft.repetitions" class="input-text" type="number" inputmode="numeric" min="1" :max="maxRepetitions" step="1" :aria-invalid="Boolean(repetitionsError)" aria-describedby="preferenceRepetitionsError" @input="updateNumbers">
           <span id="preferenceRepetitionsError" class="preference-error" role="alert" :hidden="!repetitionsError">{{ repetitionsError }}</span>
           <div class="quick-chips">
             <button type="button" class="quick-chip" @click="setRepetitions(3)">3次</button>
             <button type="button" class="quick-chip" @click="setRepetitions(5)">5次</button>
             <button type="button" class="quick-chip" @click="setRepetitions(10)">10次</button>
-            <button type="button" class="quick-chip" @click="setRepetitions(20)">20次</button>
+            <button v-if="!isRhythm" type="button" class="quick-chip" @click="setRepetitions(20)">20次</button>
           </div>
         </label>
         <label class="preference-field">
-          <span>每次时长（2–10 秒）</span>
-          <input ref="intervalInput" v-model="draft.interval" class="input-text" type="number" inputmode="numeric" min="2" max="10" step="1" :aria-invalid="Boolean(intervalError)" aria-describedby="preferenceIntervalError" @input="updateNumbers">
+          <span>每次时长（2–{{ maxSeconds }} 秒{{ isRhythm ? '，节奏模式' : '' }}）</span>
+          <input ref="intervalInput" v-model="draft.interval" class="input-text" type="number" inputmode="numeric" min="2" :max="maxSeconds" step="1" :aria-invalid="Boolean(intervalError)" aria-describedby="preferenceIntervalError" @input="updateNumbers">
           <span id="preferenceIntervalError" class="preference-error" role="alert" :hidden="!intervalError">{{ intervalError }}</span>
           <div class="quick-chips">
             <button type="button" class="quick-chip" @click="setIntervalSec(3)">3秒</button>
             <button type="button" class="quick-chip" @click="setIntervalSec(5)">5秒</button>
-            <button type="button" class="quick-chip" @click="setIntervalSec(8)">8秒</button>
-            <button type="button" class="quick-chip" @click="setIntervalSec(10)">10秒</button>
+            <button v-if="!isRhythm" type="button" class="quick-chip" @click="setIntervalSec(8)">8秒</button>
+            <button v-if="!isRhythm" type="button" class="quick-chip" @click="setIntervalSec(10)">10秒</button>
           </div>
         </label>
       </div>
@@ -148,7 +157,7 @@ watch(() => props.modelValue, value => {
         </div>
       </fieldset>
       <div class="mode-summary-tip">
-        <span>💡 {{ modelValue.mode === 'auto' ? `自动模式：按时长依次 ${activePhases}，连贯完成 ${modelValue.repetitions} 次。` : `手动模式：每次依次 ${activePhases}，完成后点击或空格开始下一次。` }}</span>
+        <span>💡 {{ modelValue.mode === 'auto' ? `自动模式：按时长依次 ${activePhases}，连贯完成 ${modelValue.repetitions} 次。` : modelValue.mode === 'rhythm' ? `节奏模式：按住空格跟随「${modelValue.phaseNames[0]}」阶段，其余阶段松开，达标的轮次才计入 ${modelValue.repetitions} 次。` : `手动模式：每次依次 ${activePhases}，完成后点击或空格开始下一次。` }}</span>
       </div>
     </div>
   </details>

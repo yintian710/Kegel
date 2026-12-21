@@ -118,6 +118,7 @@ onMounted(a.init)
           @save-ticket-rewards="a.saveTicketRewards"
           @save-no-payout="a.saveNoPayout"
           @save-activity="a.saveActivity"
+          @save-rhythm="a.saveRhythm"
           @review="a.review"
         />
         <AdminShop

@@ -4,6 +4,7 @@ import {
   ApiError,
   loginUrl,
   type ActivityConfig,
+  type RhythmConfig,
   type AdminOverviewData,
   type AdminUser,
   type AdminVisit,
@@ -230,6 +231,17 @@ export function useAdmin() {
     })
   }
 
+  function saveRhythm(rhythm: RhythmConfig): void {
+    ask({
+      title: '保存节奏挑战配置',
+      description: '修改节奏挑战的及格线、判定、谱面、计分与奖励规则，立即对所有玩家生效。',
+      check: '我已核对节奏挑战配置，确认保存生效。',
+      secret: true,
+      success: '节奏挑战配置已保存',
+      run: (secret) => admin.saveSettings({ rhythm, secondary_secret: secret, secondary_password: secret }, headers(secret)),
+    })
+  }
+
   function review(visit: AdminVisit): void {    ask({
       title: '批准异常访问',
       description: `批准 ${visit.username ? '@' + visit.username : '匿名访客'} 的打卡资格？标记原因：${visit.reason}`,
@@ -414,7 +426,7 @@ export function useAdmin() {
     uncertainOrders, flaggedVisits, todoCount,
     toast, dismissToast, init, reload,
     ask, cancelAsk, confirmAsk,
-    saveBase, saveRewards, saveTicketRewards, saveNoPayout, saveActivity, review, openToday,
+    saveBase, saveRewards, saveTicketRewards, saveNoPayout, saveActivity, saveRhythm, review, openToday,
     saveProduct, archiveProduct, reconcile, checkOrder, checkAll,
     search, openCredit, closeCredit, submitCredit, openDetail, closeDetail,
   }

@@ -1,9 +1,11 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
-import { status as getStatus, practice as practiceApi, leaderboard as leaderboardApi, titles as titlesApi, type DayBoardData, type PracticeData, type StatusData, type StreakBoardData, type TitleLeaderboardData, type UserCheckinRecordsData } from '../api'
+import { status as getStatus, practice as practiceApi, leaderboard as leaderboardApi, titles as titlesApi, rhythm as rhythmApi, type DayBoardData, type PracticeData, type RhythmBoardRow, type RhythmData, type StatusData, type StreakBoardData, type TitleLeaderboardData, type UserCheckinRecordsData } from '../api'
 import ScrollTable from '../components/ScrollTable.vue'
+import { TIER_NAMES, tierIndex } from '../composables/rhythmScoring'
 import { useBodyAttributes } from '../composables/useBodyAttributes'
 import { useIdentity } from '../composables/useIdentity'
+import { ft } from '../composables/usePreferences'
 
 useBodyAttributes({})
 const identity = useIdentity()
@@ -11,7 +13,8 @@ const statusData = ref<StatusData | null>(null)
 const practiceData = ref<PracticeData | null>(null)
 const streakData = ref<StreakBoardData | null>(null)
 const loading = ref(false)
-const activeTab = ref<'today' | 'streak' | 'total' | 'titles'>('today')
+type LbTab = 'rhythm' | 'today' | 'streak' | 'total' | 'titles'
+const activeTab = ref<LbTab>('today')
 // 总练习榜排序模式：按次数 / 按时长；记住用户上次选择（localStorage）。
 const RANK_MODE_KEY = 'kegel.practiceRankMode'
 function readRankMode(): 'count' | 'duration' {
@@ -24,6 +27,45 @@ function setPracticeRankMode(mode: 'count' | 'duration'): void {
 }
 const titleBoard = ref<TitleLeaderboardData | null>(null)
 const titleLoading = ref(false)
+
+// 节奏挑战榜：打开页签时刷新一次
+type RhythmScope = 'day' | 'week' | 'month'
+const rhythmScopes: { key: RhythmScope; label: string }[] = [
+  { key: 'day', label: '今日' },
+  { key: 'week', label: '本周' },
+  { key: 'month', label: '本月' },
+]
+const rhythmData = ref<RhythmData | null>(null)
+const rhythmLoading = ref(false)
+const rhythmError = ref('')
+const rhythmScope = ref<RhythmScope>('day')
+const rhythmBoard = computed(() => rhythmData.value?.board[rhythmScope.value] ?? null)
+const myId = computed(() => identity.user.value?.id ?? '')
+const rhythmRows = computed(() => rhythmBoard.value?.rows ?? [])
+const rhythmMine = computed(() => rhythmBoard.value?.mine ?? null)
+// 我不在展示行内时，追加在「…」之后
+const rhythmMineOutside = computed(() => !!rhythmMine.value && !rhythmRows.value.some((r) => r.user_id === rhythmMine.value?.user_id))
+
+async function loadRhythm(): Promise<void> {
+  if (rhythmLoading.value) return
+  rhythmLoading.value = true
+  rhythmError.value = ''
+  try {
+    rhythmData.value = await rhythmApi.overview()
+  } catch (err) {
+    rhythmError.value = err instanceof Error ? err.message : '加载失败'
+  } finally {
+    rhythmLoading.value = false
+  }
+}
+
+function mmss(ms: number): string {
+  const s = Math.max(0, Math.round((ms || 0) / 1000))
+  return `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`
+}
+const tierName = (row: RhythmBoardRow): string => ft(TIER_NAMES[tierIndex(row.tier)] ?? '—')
+const earnedText = (row: RhythmBoardRow): string => (row.earned > 0 ? `+${row.earned.toLocaleString()} 积分` : '—')
+const isMyRow = (row: RhythmBoardRow): boolean => !!myId.value && row.user_id === myId.value
 const titleRarities = ['UR', 'SSR', 'SR', 'R', 'N'] as const
 const rarityStyle: Record<string, { color: string; bg: string }> = {
   UR: { color: '#b45309', bg: '#fef3c7' },
@@ -80,9 +122,10 @@ function resetToToday(): void {
   void loadDay()
 }
 
-function selectTab(tab: 'today' | 'streak' | 'total' | 'titles'): void {
+function selectTab(tab: LbTab): void {
   activeTab.value = tab
   if (tab === 'titles' && !titleBoard.value) void loadTitles()
+  if (tab === 'rhythm') void loadRhythm()
 }
 
 async function openUser(userId: string, username: string): Promise<void> {
@@ -200,6 +243,14 @@ onMounted(() => {
         <button
           type="button"
           class="lb-tab-pill"
+          :class="{ active: activeTab === 'rhythm' }"
+          @click="selectTab('rhythm')"
+        >
+          节奏挑战榜
+        </button>
+        <button
+          type="button"
+          class="lb-tab-pill"
           :class="{ active: activeTab === 'today' }"
           @click="activeTab = 'today'"
         >
@@ -266,9 +317,92 @@ onMounted(() => {
             </button>
           </div>
         </div>
+        <!-- 节奏挑战榜：周期切换 + 说明 -->
+        <div v-if="activeTab === 'rhythm'" class="lb-day-toolbar">
+          <span class="lb-day-label">统计周期</span>
+          <div class="rank-mode-switch" role="group" aria-label="节奏挑战榜周期">
+            <button
+              v-for="s in rhythmScopes"
+              :key="s.key"
+              type="button"
+              class="rank-mode-btn"
+              :class="{ active: rhythmScope === s.key }"
+              @click="rhythmScope = s.key"
+            >
+              {{ s.label }}
+            </button>
+          </div>
+          <span v-if="rhythmLoading" class="lb-day-loading">加载中…</span>
+          <span v-else-if="rhythmBoard" class="lb-day-note">{{ rhythmBoard.period }}</span>
+        </div>
+        <p v-if="activeTab === 'rhythm'" class="rhythm-note">
+          只统计工作日；奖金为该周期内已领取的挑战奖励
+          <template v-if="rhythmBoard && !rhythmBoard.ranked"> · <b>休息日不参与排名</b></template>
+        </p>
         <ScrollTable :min-rows="6" :max-rows="10" :row-height="60">
+          <!-- 节奏挑战榜 -->
+          <table v-if="activeTab === 'rhythm'" class="lb-table lb-rhythm-table">
+            <thead>
+              <tr>
+                <th style="width:70px">排名</th>
+                <th>用户</th>
+                <th>最高分</th>
+                <th>段位</th>
+                <th>坚持时长</th>
+                <th style="text-align:right">已获得奖金</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-if="!rhythmRows.length">
+                <td colspan="6" class="table-empty">
+                  {{ rhythmLoading ? '正在加载节奏挑战榜…' : rhythmError || (rhythmBoard && !rhythmBoard.ranked ? '休息日不参与排名' : '该周期暂无挑战记录') }}
+                </td>
+              </tr>
+              <tr
+                v-for="row in rhythmRows"
+                :key="row.user_id"
+                :class="{ 'top-1': row.rank === 1, 'top-2': row.rank === 2, 'top-3': row.rank === 3, 'is-me': isMyRow(row) }"
+              >
+                <td>
+                  <span v-if="row.rank === 1" class="rank-medal">🥇</span>
+                  <span v-else-if="row.rank === 2" class="rank-medal">🥈</span>
+                  <span v-else-if="row.rank === 3" class="rank-medal">🥉</span>
+                  <span v-else class="rank-num">{{ row.rank }}</span>
+                </td>
+                <td>
+                  <div class="user-cell">
+                    <div class="user-avatar-sm">{{ row.username.slice(0, 1).toUpperCase() }}</div>
+                    <span class="user-name">@{{ row.username }}</span>
+                    <span v-if="isMyRow(row)" class="me-badge">你</span>
+                  </div>
+                </td>
+                <td><span class="reward-pts">{{ row.score }}</span></td>
+                <td>{{ tierName(row) }}</td>
+                <td class="text-dim">{{ mmss(row.duration_ms) }}</td>
+                <td style="text-align:right" :class="row.earned > 0 ? 'reward-pts' : 'text-dim'">{{ earnedText(row) }}</td>
+              </tr>
+              <template v-if="rhythmMine && rhythmMineOutside">
+                <tr class="rhythm-gap"><td colspan="6">…</td></tr>
+                <tr class="is-me">
+                  <td><span class="rank-num">{{ rhythmMine.rank }}</span></td>
+                  <td>
+                    <div class="user-cell">
+                      <div class="user-avatar-sm">{{ rhythmMine.username.slice(0, 1).toUpperCase() }}</div>
+                      <span class="user-name">@{{ rhythmMine.username }}</span>
+                      <span class="me-badge">你</span>
+                    </div>
+                  </td>
+                  <td><span class="reward-pts">{{ rhythmMine.score }}</span></td>
+                  <td>{{ tierName(rhythmMine) }}</td>
+                  <td class="text-dim">{{ mmss(rhythmMine.duration_ms) }}</td>
+                  <td style="text-align:right" :class="rhythmMine.earned > 0 ? 'reward-pts' : 'text-dim'">{{ earnedText(rhythmMine) }}</td>
+                </tr>
+              </template>
+            </tbody>
+          </table>
+
           <!-- 今日打卡榜 -->
-          <table v-if="activeTab === 'today'" class="lb-table">
+          <table v-else-if="activeTab === 'today'" class="lb-table">
             <thead>
               <tr>
                 <th style="width:70px">排名</th>
@@ -883,6 +1017,27 @@ onMounted(() => {
 .lb-titles-table th,
 .lb-titles-table td {
   white-space: nowrap;
+}
+
+.lb-rhythm-table th,
+.lb-rhythm-table td {
+  white-space: nowrap;
+}
+
+.rhythm-note {
+  margin: 0 0 12px;
+  font-size: 12px;
+  color: var(--text-dim);
+}
+
+.lb-table tr.is-me {
+  background: var(--primary-light);
+}
+
+.rhythm-gap td {
+  text-align: center;
+  color: var(--text-dim);
+  padding: 4px;
 }
 
 /* 今日打卡榜日期工具栏 */

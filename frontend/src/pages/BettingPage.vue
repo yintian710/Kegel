@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { useRoute } from 'vue-router'
 import { bets as betsApi, type BetItem, type BetBoardData, type BetsData } from '../api'
+import RhythmChallenge from '../components/RhythmChallenge.vue'
 import { useBodyAttributes } from '../composables/useBodyAttributes'
 import { useIdentity } from '../composables/useIdentity'
 
@@ -15,11 +17,13 @@ const noticeError = ref(false)
 let noticeTimer: number | undefined
 
 // 「怡情」模块下的子功能（master-detail，左侧导航切换）。当前实现「打卡杠杆」，可继续扩展。
-type SubKey = 'leverage'
+type SubKey = 'leverage' | 'challenge'
 const subs: Array<{ key: SubKey; icon: string; label: string }> = [
   { key: 'leverage', icon: '🎲', label: '打卡杠杆' },
+  { key: 'challenge', icon: '🥁', label: '节奏挑战' },
 ]
-const activeSub = ref<SubKey>('leverage')
+const route = useRoute()
+const activeSub = ref<SubKey>(route.query.sub === 'challenge' ? 'challenge' : 'leverage')
 
 const selectedDays = ref<number | null>(null)
 const stakeInput = ref<number>(100)
@@ -258,10 +262,20 @@ function progressPercent(bet: BetItem): string {
   return `${Math.min(100, Math.round((done / total) * 100))}%`
 }
 
-onMounted(async () => {
+async function loadLeverage(): Promise<void> {
+  if (data.value) return
   if (await identity.requireLogin('/bet')) {
     await refresh()
   }
+}
+
+function selectSub(key: SubKey): void {
+  activeSub.value = key
+  if (key === 'leverage') void loadLeverage()
+}
+
+onMounted(() => {
+  if (activeSub.value === 'leverage') void loadLeverage()
 })
 
 onBeforeUnmount(() => {
@@ -293,7 +307,7 @@ onBeforeUnmount(() => {
             type="button"
             class="bet-nav-item"
             :class="{ active: activeSub === s.key }"
-            @click="activeSub = s.key"
+            @click="selectSub(s.key)"
           >
             <span class="bet-nav-icon">{{ s.icon }}</span>
             <span class="bet-nav-text">{{ s.label }}</span>
@@ -303,6 +317,7 @@ onBeforeUnmount(() => {
       </aside>
 
       <div class="bet-detail-panel">
+        <RhythmChallenge v-if="activeSub === 'challenge'" />
         <template v-if="activeSub === 'leverage'">
           <!-- 杠杆基金 -->
           <section class="bet-section bet-fund-card">

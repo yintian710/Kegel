@@ -10,7 +10,7 @@ from urllib.parse import urlsplit
 from app.common.http_client import json_request
 from app.config import Settings
 from app.infrastructure.database import execute, fetch, fetch_one, write_txn
-from app.service import auth, catalog, credits, practice, review, titles, workdays
+from app.service import auth, catalog, credits, practice, review, rhythm_config, titles, workdays
 from app.utils import timeutil
 from app.utils.exceptions import APIError
 
@@ -24,6 +24,8 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "ticket_reward_tiers": [],
     # 限时积分活动：领取打卡奖励时若处于活动窗口内，对 entries.amount（基础+连续加成后总额）乘倍率。
     "activity": {"enabled": False, "multiplier_bp": 10000, "starts_at": 0, "ends_at": 0, "name": ""},
+    # 节奏挑战：难度、谱面、计分与奖励参数（后台「规则」页配置，需二级密码）。
+    "rhythm": rhythm_config.DEFAULT_CONFIG,
 }
 
 
@@ -130,6 +132,8 @@ def validate_settings(body: dict[str, Any]) -> dict[str, Any]:
             raise APIError("活动名称需为至多 30 字的文本")
         result["activity"] = {"enabled": enabled, "multiplier_bp": multiplier_bp,
                               "starts_at": starts_at, "ends_at": ends_at, "name": name.strip()}
+    if "rhythm" in body:
+        result["rhythm"] = rhythm_config.validate(body["rhythm"])
     return result
 
 
@@ -494,6 +498,11 @@ async def complete_session(user: dict | None, visitor: str, body: dict) -> dict:
             ranks = await _effective_ranks(today)
             if entry and streak_days is None:
                 streak_days = await _workday_streak(user["id"], today)
+            # 打卡脚本规律性检测：识别「每天固定时刻打卡 + 完全无前端埋点」的自动化脚本，命中写 reviews 待人工复核。
+            try:
+                await review.check_bot_pattern(user["id"], user["username"], today, now)
+            except Exception as exc:  # noqa: BLE001 — 风控辅助，失败不应影响用户打卡
+                print(f"打卡脚本检测失败: {type(exc).__name__}", flush=True)
         return {"session": practice.view(row, now), "entry": _ranked(entry_view(entry, streak_days), ranks) if entry else None}
 
 

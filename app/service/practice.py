@@ -75,8 +75,8 @@ def _training_payload(body: dict) -> dict:
     if type(values["interval_seconds"]) is not int or not 2 <= values["interval_seconds"] <= 10:
         raise APIError("每次训练时长须为 2–10 的整数秒", 400)
     mode = body.get("mode")
-    if not isinstance(mode, str) or mode not in {"manual", "auto"}:
-        raise APIError("训练模式须为 manual 或 auto", 400)
+    if not isinstance(mode, str) or mode not in {"manual", "auto", "rhythm"}:
+        raise APIError("训练模式须为 manual、auto 或 rhythm", 400)
     if values["started_at"] >= values["ended_at"]:
         raise APIError("训练结束时间须晚于开始时间", 400)
     if values["ended_at"] - values["started_at"] < values["repetitions"] * values["interval_seconds"] * 1000:

@@ -127,7 +127,7 @@ CREATE TABLE IF NOT EXISTS training_records (
     ended_at         BIGINT NOT NULL,
     repetitions      INTEGER NOT NULL CHECK (repetitions BETWEEN 1 AND 20),
     interval_seconds INTEGER NOT NULL CHECK (interval_seconds BETWEEN 2 AND 10),
-    mode             TEXT NOT NULL CHECK (mode IN ('manual', 'auto')),
+    mode             TEXT NOT NULL CHECK (mode IN ('manual', 'auto', 'rhythm')),
     received_at      BIGINT NOT NULL,
     UNIQUE (user_id, round_id),
     CHECK (started_at < ended_at)
@@ -342,4 +342,42 @@ CREATE TABLE IF NOT EXISTS bet_pools (
     username   TEXT NOT NULL DEFAULT '',
     balance    BIGINT NOT NULL DEFAULT 0 CHECK (balance >= 0),
     updated_at DOUBLE PRECISION NOT NULL
+);
+
+-- 练习模式新增 rhythm：已存在的旧表需重建 CHECK 约束（幂等）。
+ALTER TABLE training_records DROP CONSTRAINT IF EXISTS training_records_mode_check;
+ALTER TABLE training_records ADD CONSTRAINT training_records_mode_check CHECK (mode IN ('manual', 'auto', 'rhythm'));
+
+-- 节奏挑战（怡情）：每局成绩，榜单取单日/周/月最高分；attempt_no 为当日第几局（决定奖励系数）。
+CREATE TABLE IF NOT EXISTS rhythm_attempts (
+    id              BIGINT PRIMARY KEY,
+    user_id         TEXT NOT NULL,
+    username        TEXT NOT NULL,
+    day             TEXT NOT NULL,
+    client_id       TEXT NOT NULL,
+    attempt_no      INTEGER NOT NULL CHECK (attempt_no >= 1),
+    score           BIGINT NOT NULL CHECK (score >= 0),
+    duration_ms     INTEGER NOT NULL CHECK (duration_ms > 0),
+    passed_notes    INTEGER NOT NULL CHECK (passed_notes >= 0),
+    avg_score       DOUBLE PRECISION NOT NULL,
+    tier            INTEGER NOT NULL CHECK (tier BETWEEN 0 AND 4),
+    coef_bp         INTEGER NOT NULL CHECK (coef_bp >= 0),
+    eligible_points BIGINT NOT NULL CHECK (eligible_points >= 0),
+    created_at      DOUBLE PRECISION NOT NULL,
+    UNIQUE (user_id, client_id),
+    UNIQUE (user_id, day, attempt_no)
+);
+CREATE INDEX IF NOT EXISTS rhythm_attempts_day ON rhythm_attempts(day, score DESC, created_at);
+CREATE INDEX IF NOT EXISTS rhythm_attempts_user_time ON rhythm_attempts(user_id, created_at DESC);
+
+-- 节奏挑战奖励领取凭证：kind 为 day 当日 / next 次日补领 / week 周 / month 月。
+CREATE TABLE IF NOT EXISTS rhythm_rewards (
+    id         BIGINT PRIMARY KEY,
+    user_id    TEXT NOT NULL,
+    username   TEXT NOT NULL,
+    kind       TEXT NOT NULL CHECK (kind IN ('day', 'next', 'week', 'month')),
+    period     TEXT NOT NULL,
+    amount     BIGINT NOT NULL CHECK (amount > 0),
+    created_at DOUBLE PRECISION NOT NULL,
+    UNIQUE (user_id, kind, period)
 );

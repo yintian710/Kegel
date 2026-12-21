@@ -2,10 +2,14 @@ import type { PracticeRecord } from '../api'
 
 const PREFERENCES_KEY = 'practice_preferences_v1'
 const TRAINING_KEY = 'local_training_v1'
+// 节奏模式独立缓存，与手动/自动互不覆盖。
+const RHYTHM_KEY = 'practice.rhythmPreferences.v1'
+export const RHYTHM_LIMITS = { maxRepetitions: 10, minSeconds: 2, maxSeconds: 5 } as const
 
 export interface PracticePreferences {
   motionView?: boolean
-  mode: 'manual' | 'auto'
+  mode: 'manual' | 'auto' | 'rhythm'
+  rhythmSub?: 'standard' | 'challenge'
   repetitions: number
   intervalSeconds: number
   liftEnd: number
@@ -15,7 +19,7 @@ export interface PracticePreferences {
 
 export interface LocalPracticeSession {
   token: string
-  mode: 'manual' | 'auto'
+  mode: 'manual' | 'auto' | 'rhythm'
   repetitions: number
   round_id: string
   owner_id: string | null
@@ -74,13 +78,50 @@ function clean(value: unknown, fallback: string): string {
   return Array.from(String(value ?? '').replace(/[\u0000-\u001f\u007f]/g, '').trim()).slice(0, 24).join('') || fallback
 }
 
+type PracticeFields = Pick<PracticePreferences, 'repetitions' | 'intervalSeconds' | 'liftEnd' | 'relaxEnd' | 'phaseNames'>
+
+function readFields(saved: Record<string, unknown>, maxRepetitions: number, minSeconds: number, maxSeconds: number, fallback: PracticeFields): PracticeFields {
+  const liftEnd = integer(saved.liftEnd, 0, 100, fallback.liftEnd)
+  const names = Array.isArray(saved.phaseNames) ? saved.phaseNames : []
+  return {
+    repetitions: integer(saved.repetitions, 1, maxRepetitions, fallback.repetitions),
+    intervalSeconds: integer(saved.intervalSeconds, minSeconds, maxSeconds, fallback.intervalSeconds),
+    liftEnd,
+    relaxEnd: integer(saved.relaxEnd, liftEnd, 100, Math.max(fallback.relaxEnd, liftEnd)),
+    phaseNames: [clean(names[0], fallback.phaseNames[0]), clean(names[1], fallback.phaseNames[1]), clean(names[2], fallback.phaseNames[2])],
+  }
+}
+
+const rhythmDefaults: PracticeFields = { repetitions: 5, intervalSeconds: 5, liftEnd: 45, relaxEnd: 85, phaseNames: ['提～', '放松', '休息'] }
+
+function readRhythmFields(): PracticeFields {
+  return readFields(readObject(RHYTHM_KEY), RHYTHM_LIMITS.maxRepetitions, RHYTHM_LIMITS.minSeconds, RHYTHM_LIMITS.maxSeconds, rhythmDefaults)
+}
+
+function readBaseFields(): PracticeFields {
+  return readFields(readObject(PREFERENCES_KEY), 20, 2, 10, defaults)
+}
+
+/** 切换练习方式时换上目标方式各自保存的参数。 */
+export function practiceFieldsFor(mode: PracticePreferences['mode']): PracticeFields {
+  return mode === 'rhythm' ? readRhythmFields() : readBaseFields()
+}
+
 export function readPracticePreferences(): PracticePreferences {
   const saved = readObject(PREFERENCES_KEY)
+  if (saved.mode === 'rhythm') {
+    return {
+      motionView: saved.motionView === true, mode: 'rhythm',
+      rhythmSub: saved.rhythmSub === 'challenge' ? 'challenge' : 'standard',
+      ...readRhythmFields(),
+    }
+  }
   const liftEnd = integer(saved.liftEnd, 0, 100, defaults.liftEnd)
   const names = Array.isArray(saved.phaseNames) ? saved.phaseNames : []
   return {
     motionView: saved.motionView === true,
-    mode: saved.mode === 'manual' ? 'manual' : 'auto',
+    mode: saved.mode === 'manual' ? 'manual' : saved.mode === 'rhythm' ? 'rhythm' : 'auto',
+    rhythmSub: saved.rhythmSub === 'challenge' ? 'challenge' : 'standard',
     repetitions: integer(saved.repetitions, 1, 20, defaults.repetitions),
     intervalSeconds: integer(saved.intervalSeconds, 2, 10, defaults.intervalSeconds),
     liftEnd,
@@ -90,7 +131,17 @@ export function readPracticePreferences(): PracticePreferences {
 }
 
 export function savePracticePreferences(value: PracticePreferences): void {
-  try { localStorage.setItem(PREFERENCES_KEY, JSON.stringify({ ...readObject(PREFERENCES_KEY), ...value })) } catch { /* active settings still work */ }
+  try {
+    if (value.mode === 'rhythm') {
+      // 节奏参数只写独立缓存；主缓存仅更新方式/子模式/视图，保留手动/自动参数。
+      const { mode, rhythmSub, motionView } = value
+      localStorage.setItem(PREFERENCES_KEY, JSON.stringify({ ...readObject(PREFERENCES_KEY), mode, rhythmSub, motionView }))
+      const { repetitions, intervalSeconds, liftEnd, relaxEnd, phaseNames } = value
+      localStorage.setItem(RHYTHM_KEY, JSON.stringify({ repetitions, intervalSeconds, liftEnd, relaxEnd, phaseNames }))
+    } else {
+      localStorage.setItem(PREFERENCES_KEY, JSON.stringify({ ...readObject(PREFERENCES_KEY), ...value }))
+    }
+  } catch { /* active settings still work */ }
   window.dispatchEvent(new CustomEvent('practicepreferenceschange', { detail: value }))
 }
 
@@ -182,6 +233,18 @@ export function useLocalPractice() {
     return view()!
   }
   const reset = () => { record.session = null; save() }
+  // 节奏模式不走会话流程：整段结束后直接入待上传队列。
+  const addRhythmRecord = (item: { started_at: number; ended_at: number; repetitions: number; interval_seconds: number }, userId?: string) => {
+    normalizeDay()
+    const round_id = crypto.randomUUID()
+    record.pending ||= []
+    record.pending.push({ round_id, owner_id: userId || null, ...item, mode: 'rhythm' })
+    record.count = (Number(record.count) || 0) + item.repetitions
+    save()
+    return round_id
+  }
+  const hasPending = (roundId: string) => (record.pending || []).some(item => item.round_id === roundId)
+  const pendingError = (roundId: string) => (record.pending || []).find(item => item.round_id === roundId)?.error
   const pending = (userId: string, retryRejected = false) => (record.pending || []).filter(item => (!item.owner_id || item.owner_id === userId) && (retryRejected || !item.error))
   const bindOwner = (roundId: string, userId: string) => {
     const item = (record.pending || []).find(candidate => candidate.round_id === roundId)
@@ -200,5 +263,5 @@ export function useLocalPractice() {
     if (record.session?.round_id === roundId) record.session.upload_error = message
     save()
   }
-  return { status, view, start, togglePause, step, complete, reset, pending, bindOwner, uploaded, rejected }
+  return { status, view, start, togglePause, step, complete, reset, addRhythmRecord, hasPending, pendingError, pending, bindOwner, uploaded, rejected }
 }

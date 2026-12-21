@@ -422,3 +422,54 @@ async def test_day_leaderboard_by_date_and_user_records(client):
     # 非法 user_id 报错
     code, _ = await client.request("/api/leaderboard/user?user_id=abc")
     assert code == 400
+
+
+async def _complete_next_days_at_same_time(client, user, days):
+    """连续 days 天、每天在同一时刻完成打卡（无埋点），返回每天完成后的 status。"""
+    results = []
+    for _ in range(days):
+        await open_day(client)
+        entry = await complete(client, user)
+        results.append(entry)
+        # 跨到第二天，保持相同的“时刻”（clock 前进 24 小时）。
+        client.clock.advance(24 * 3600)
+    return results
+
+
+async def test_bot_pattern_flags_uniform_time_without_telemetry(client):
+    from app.infrastructure.database import fetch as _fetch
+    # 用户 7 连续 6 天在几乎同一时刻完成打卡，且全程无任何埋点 → 应写入 [脚本疑似] 记录。
+    await _complete_next_days_at_same_time(client, 7, 6)
+    rows = await _fetch("SELECT day,user_id,reason FROM reviews WHERE user_id='7' AND reason LIKE '[脚本疑似]%'")
+    assert len(rows) >= 1
+    assert "标准差" in rows[0]["reason"]
+
+    # 该标记仅提示、不冻结：不会作为 pending review 拦截打卡/领奖。
+    from app.service import review as _review
+    assert await _review.has_pending_review(rows[0]["day"], "7") is None
+    # check_review 不应因脚本疑似记录而 403。
+    await _review.check_review("7", rows[0]["day"])
+
+
+async def test_bot_pattern_skipped_when_telemetry_present(client):
+    from app.infrastructure.database import fetch as _fetch
+    # 用户 8 同样每天固定时刻打卡，但每天都有埋点事件 → 视为真人，不打标。
+    for _ in range(6):
+        await open_day(client)
+        # 先有前端埋点（进入页面 + 鼠标），再完成打卡——贴近真人浏览顺序。
+        await client.request("/api/telemetry/events", {"events": [
+            {"kind": "enter", "event": "site_enter", "path": "/", "detail": None},
+            {"kind": "pointer", "event": "pointer_move", "path": "/", "detail": {"x": 10, "y": 20}},
+        ]}, user=8)
+        await complete(client, 8)
+        client.clock.advance(24 * 3600)
+    rows = await _fetch("SELECT 1 FROM reviews WHERE user_id='8' AND reason LIKE '[脚本疑似]%'")
+    assert rows == []
+
+
+async def test_bot_pattern_needs_enough_days(client):
+    from app.infrastructure.database import fetch as _fetch
+    # 用户 9 只打了两天 → 样本不足，不打标（避免误伤新用户）。
+    await _complete_next_days_at_same_time(client, 9, 2)
+    rows = await _fetch("SELECT 1 FROM reviews WHERE user_id='9' AND reason LIKE '[脚本疑似]%'")
+    assert rows == []

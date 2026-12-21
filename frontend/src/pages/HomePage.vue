@@ -1,9 +1,11 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { claim, loginUrl, session as sessionApi, status as getStatus, visit, type CheckinEntry, type Session, type StatusData } from '../api'
+import { claim, loginUrl, rhythm as rhythmApi, session as sessionApi, status as getStatus, visit, type CheckinEntry, type Session, type StatusData } from '../api'
 import { useBodyAttributes } from '../composables/useBodyAttributes'
 import ActionGuide from '../components/ActionGuide.vue'
 import PelvicMotion from '../components/PelvicMotion.vue'
+import RhythmGame from '../components/RhythmGame.vue'
+import { DEFAULT_RHYTHM_CONFIG, normalizeRhythmConfig, type RhythmConfig, type RoundPlan, type RoundResult } from '../composables/rhythmScoring'
 import { ft, preferences, playFeedbackSound, preferenceQuery, triggerHaptic } from '../composables/usePreferences'
 import { useIdentity } from '../composables/useIdentity'
 import { readPracticePreferences } from '../composables/useLocalPractice'
@@ -36,6 +38,34 @@ let timer: number | undefined
 let pollTimer: number | undefined
 let rafId: number | undefined
 let unmounted = false
+
+// ---- 节奏模式：三次手动打卡各为一轮 3 秒收紧 + 2 秒放松 ----
+const MODE_KEY = 'kegel_home_mode'
+const rhythmOn = ref(readMode() === 'rhythm')
+const rhythmConfig = ref<RhythmConfig>(DEFAULT_RHYTHM_CONFIG)
+const rhythmRef = ref<{ playRound: (plan: RoundPlan, upcoming?: RoundPlan[]) => Promise<RoundResult> } | null>(null)
+const rhythmPlaying = ref(false)
+const rhythmPending = ref(false)
+const lastRound = ref<{ index: number; score: number; passed: boolean } | null>(null)
+
+function readMode(): 'classic' | 'rhythm' {
+  try {
+    return localStorage.getItem(MODE_KEY) === 'rhythm' ? 'rhythm' : 'classic'
+  } catch {
+    return 'classic'
+  }
+}
+
+function setMode(mode: 'classic' | 'rhythm'): void {
+  if (rhythmPlaying.value || busy.value) return
+  rhythmOn.value = mode === 'rhythm'
+  lastRound.value = null
+  try {
+    localStorage.setItem(MODE_KEY, mode)
+  } catch {
+    // 隐私模式下忽略
+  }
+}
 
 const userPreferences = computed(() => readPracticePreferences())
 
@@ -262,15 +292,7 @@ async function pollStatus(): Promise<void> {
   }
 }
 
-async function advance(): Promise<void> {
-  if (busy.value) return
-  // 打卡完成后：点击任意位置或按空格即可领取赠礼
-  if (completed.value) {
-    if (entry.value && entry.value.reward_status === 'unclaimed') {
-      await claimReward()
-    }
-    return
-  }
+function entryNotices(): void {
   // 未开放时点击打卡：像「体验模式」一样只提示一次，不阻断流程（可正常体验，只是不计入排名与积分）
   if (!statusData.value?.is_open && !notOpenNoticeShown.value) {
     notOpenNoticeShown.value = true
@@ -285,6 +307,18 @@ async function advance(): Promise<void> {
     notify('当前为体验模式：登录 LINUX DO 账号后打卡才会计入排名并领取积分。')
     trackAction('checkin_anon_notice')
   }
+}
+
+async function advance(): Promise<void> {
+  if (busy.value) return
+  // 打卡完成后：点击任意位置或按空格即可领取赠礼
+  if (completed.value) {
+    if (entry.value && entry.value.reward_status === 'unclaimed') {
+      await claimReward()
+    }
+    return
+  }
+  entryNotices()
   if (!started.value) {
     started.value = true
     await startSession()
@@ -301,6 +335,88 @@ async function advance(): Promise<void> {
     await completeSession()
   }
 }
+
+const sleep = (ms: number) => new Promise<void>((resolve) => window.setTimeout(resolve, ms))
+
+// 本轮通过后沿用经典流程提交；服务端要求两次推进间隔 >= min_step_seconds，因此先等到可推进再提交，失败则重试
+async function rhythmCommit(): Promise<void> {
+  rhythmPending.value = true
+  try {
+    for (let attempt = 0; attempt < 4 && !unmounted; attempt++) {
+      while (!unmounted && activeSession.value && Date.now() < readyAt.value) await sleep(200)
+      if (unmounted || !activeSession.value) break
+      const before = step.value
+      if (step.value < repetitions.value - 1) {
+        await advanceStep()
+        if (step.value > before) {
+          rhythmPending.value = false
+          return
+        }
+      } else {
+        await completeSession()
+        if (completed.value) {
+          rhythmPending.value = false
+          return
+        }
+      }
+      await sleep(1200)
+    }
+    // 会话已失效则无需再提交
+    if (!activeSession.value) rhythmPending.value = false
+  } finally {
+    if (unmounted) rhythmPending.value = false
+  }
+}
+
+async function rhythmGo(): Promise<void> {
+  if (busy.value || rhythmPlaying.value || completed.value || !rhythmRef.value) return
+  entryNotices()
+  if (rhythmPending.value) {
+    await rhythmCommit()
+    return
+  }
+  started.value = true
+  if (!activeSession.value) {
+    await startSession()
+    if (!activeSession.value) {
+      started.value = false
+      return
+    }
+  }
+  const index = step.value
+  const plan: RoundPlan = {
+    phases: [
+      { kind: 'hold', seconds: 3, label: ft('收紧') },
+      { kind: 'release', seconds: 2, label: '放松' },
+    ],
+  }
+  let result: RoundResult
+  rhythmPlaying.value = true
+  try {
+    const upcoming = Array.from({ length: Math.max(0, repetitions.value - index - 1) }, () => plan)
+    result = await rhythmRef.value.playRound(plan, upcoming)
+  } catch {
+    return // 取消 / 切换模式 / 卸载
+  } finally {
+    rhythmPlaying.value = false
+  }
+  if (unmounted) return
+  lastRound.value = { index, score: result.score, passed: result.passed }
+  trackAction('checkin_rhythm_round', { step: index + 1, score: result.score, passed: result.passed })
+  if (!result.passed) {
+    notify(`得分 ${result.score}，未达 ${result.passScore} 分，需要重新打卡`)
+    return
+  }
+  playFeedbackSound('step')
+  triggerHaptic(20)
+  await rhythmCommit()
+}
+
+const rhythmButtonText = computed(() => {
+  if (rhythmPending.value) return '继续提交本次打卡'
+  const n = Math.min(step.value + 1, repetitions.value)
+  return lastRound.value && !lastRound.value.passed && lastRound.value.index === step.value ? `重新打第 ${n} 次` : `开始第 ${n} 次打卡`
+})
 
 async function startSession(): Promise<void> {
   busy.value = true
@@ -401,11 +517,13 @@ async function claimReward(): Promise<void> {
 }
 
 function stageClick(event: MouseEvent): void {
+  if (rhythmOn.value && !completed.value) return
   if ((event.target as Element).closest('a, button, input, textarea, select, [contenteditable], [data-interactive], .toast-notice')) return
   void advance()
 }
 
 function stageKey(event: KeyboardEvent): void {
+  if (rhythmOn.value && !completed.value) return
   if (event.repeat || event.isComposing || event.ctrlKey || event.altKey || event.metaKey || event.shiftKey || ['Tab', 'Escape'].includes(event.key) || (event.target as Element).closest('a, button, input, textarea, select, [contenteditable], [data-interactive]')) return
   if (event.code === 'Space' || event.key === 'Enter') {
     event.preventDefault()
@@ -414,6 +532,7 @@ function stageKey(event: KeyboardEvent): void {
 }
 
 onMounted(async () => {
+  void rhythmApi.overview().then((data) => { rhythmConfig.value = normalizeRhythmConfig(data.config) }).catch(() => {})
   try {
     const value = await visit()
     applyStatus(value)
@@ -440,7 +559,7 @@ onMounted(async () => {
       started.value = false
       return
     }
-    if (activeSession.value && !document.hidden && Date.now() >= readyAt.value && step.value === repetitions.value - 1) {
+    if (!rhythmOn.value && activeSession.value && !document.hidden && Date.now() >= readyAt.value && step.value === repetitions.value - 1) {
       void completeSession()
     }
   }, 250)
@@ -501,7 +620,28 @@ onBeforeUnmount(() => {
       </div>
       <!-- 居中核心打卡舞台 (Hero Stage) -->
       <section class="breathing-hero-stage">
+        <div class="mode-switch" role="group" aria-label="打卡模式" data-interactive>
+          <button type="button" :class="{ on: !rhythmOn }" :disabled="rhythmPlaying || busy" @click="setMode('classic')">经典</button>
+          <button type="button" :class="{ on: rhythmOn }" :disabled="rhythmPlaying || busy" @click="setMode('rhythm')">节奏</button>
+        </div>
+
+        <div v-if="rhythmOn && !completed" class="rhythm-stage" data-interactive>
+          <RhythmGame ref="rhythmRef" :config="rhythmConfig" compact />
+          <div class="rhythm-bar">
+            <div class="rhythm-info">
+              第 {{ Math.min(step + 1, repetitions) }} / {{ repetitions }} 次打卡 · 3 秒{{ ft('收紧') }} + 2 秒放松 · {{ rhythmConfig.pass_score }} 分通过
+              <span v-if="lastRound" :class="lastRound.passed ? 'rhythm-ok' : 'rhythm-bad'">
+                第 {{ lastRound.index + 1 }} 次得分 {{ lastRound.score }}{{ lastRound.passed ? ' ✓' : ' ✗ 未通过' }}
+              </span>
+            </div>
+            <button type="button" class="btn-primary rhythm-go" :disabled="rhythmPlaying || busy || (rhythmPending && !activeSession)" @click="rhythmGo">
+              {{ rhythmPlaying ? '进行中…' : rhythmButtonText }}
+            </button>
+          </div>
+        </div>
+
         <div
+          v-else
           class="breathing-ring-card"
           :class="{
             'is-breathing': activeSession && remaining > 0,
@@ -606,7 +746,8 @@ onBeforeUnmount(() => {
 
         <!-- 快捷操作提示 -->
         <div class="stage-sub-hint">
-          <span v-if="!completed">按 <kbd>Space</kbd> 空格键或点击屏幕任意位置进入下一步</span>
+          <span v-if="rhythmOn && !completed">按住 <kbd>Space</kbd> 或下方按钮收紧，松开放松，每次得分达标才算一次打卡</span>
+          <span v-else-if="!completed">按 <kbd>Space</kbd> 空格键或点击屏幕任意位置进入下一步</span>
           <span v-else-if="entry && entry.reward_status === 'unclaimed'" class="text-success">
             🎉 今日打卡达成！按 <kbd>Space</kbd> 空格键或点击任意位置即可领取赠礼
           </span>
@@ -1129,6 +1270,71 @@ onBeforeUnmount(() => {
   margin-top: 14px;
   font-size: 13px;
   color: var(--text-muted);
+}
+
+/* 节奏模式 */
+.mode-switch {
+  display: inline-flex;
+  margin-bottom: 14px;
+  padding: 2px;
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-pill);
+}
+
+.mode-switch button {
+  padding: 3px 14px;
+  font: inherit;
+  font-size: 12px;
+  color: var(--text-muted);
+  background: transparent;
+  border: 0;
+  border-radius: var(--radius-pill);
+  cursor: pointer;
+}
+
+.mode-switch button.on {
+  color: #fff;
+  background: var(--primary);
+}
+
+.mode-switch button:disabled {
+  cursor: not-allowed;
+  opacity: 0.6;
+}
+
+.rhythm-stage {
+  width: min(760px, 100%);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.rhythm-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.rhythm-info {
+  font-size: 13px;
+  color: var(--text-muted);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  text-align: left;
+}
+
+.rhythm-ok {
+  color: var(--emerald);
+  font-weight: 600;
+}
+
+.rhythm-bad {
+  color: #ef4444;
+  font-weight: 600;
 }
 
 .stage-sub-hint kbd {

@@ -1,0 +1,412 @@
+<script setup lang="ts">
+import { computed, onMounted, ref } from 'vue'
+import {
+  rhythm as rhythmApi,
+  type RhythmAttempt,
+  type RhythmBoardRow,
+  type RhythmData,
+  type RhythmPeriodReward,
+  type RhythmRewardKind,
+  type RhythmRewards,
+} from '../api'
+import RhythmGame from './RhythmGame.vue'
+import ScrollTable from './ScrollTable.vue'
+import { useIdentity } from '../composables/useIdentity'
+import { ft } from '../composables/usePreferences'
+import { DEFAULT_RHYTHM_CONFIG, TIER_NAMES } from '../composables/rhythmScoring'
+
+const identity = useIdentity()
+const data = ref<RhythmData | null>(null)
+const game = ref<InstanceType<typeof RhythmGame> | null>(null)
+const playing = ref(false)
+const submitting = ref(false)
+const claiming = ref<string>('')
+const result = ref<{ attempt: RhythmAttempt; duration_ms: number } | null>(null)
+const notice = ref('')
+const noticeError = ref(false)
+const showCoef = ref(false)
+let noticeTimer: number | undefined
+
+const boardTabs = [
+  { key: 'day', label: '今日' },
+  { key: 'week', label: '本周' },
+  { key: 'month', label: '本月' },
+] as const
+const boardKey = ref<(typeof boardTabs)[number]['key']>('day')
+
+const loggedIn = computed(() => !!identity.user.value)
+const config = computed(() => data.value?.config ?? DEFAULT_RHYTHM_CONFIG)
+const rewards = computed<RhythmRewards | null>(() => data.value?.rewards ?? null)
+const board = computed(() => data.value?.board[boardKey.value] ?? null)
+const mineOutside = computed(() => {
+  const b = board.value
+  if (!b?.mine) return false
+  return !b.rows.some((r) => r.user_id === b.mine!.user_id)
+})
+const ch = computed(() => config.value.challenge)
+
+function notify(message: string, isError = false): void {
+  notice.value = message
+  noticeError.value = isError
+  window.clearTimeout(noticeTimer)
+  noticeTimer = window.setTimeout(() => { notice.value = '' }, 5000)
+}
+
+function messageOf(error: unknown): string {
+  return error instanceof Error ? error.message : String(error)
+}
+
+const tierName = (i: number) => ft(TIER_NAMES[i] ?? TIER_NAMES[0] ?? '')
+const coefText = (bp: number) => `×${(bp / 10000).toFixed(2).replace(/\.?0+$/, '')}`
+const durationText = (ms: number) => `${(ms / 1000).toFixed(1)}s`
+
+// 次数档位 → 系数说明
+const coefLines = computed(() => {
+  const rw = (config.value as { reward?: { attempt_tiers: Array<{ through: number; bp: number }>; rest_bp: number } }).reward
+  if (!rw) return []
+  const lines: string[] = []
+  let prev = 0
+  for (const t of rw.attempt_tiers) {
+    lines.push(`第 ${prev + 1}–${t.through} 次：${coefText(t.bp)}`)
+    prev = t.through
+  }
+  lines.push(`第 ${prev + 1} 次起：${coefText(rw.rest_bp)}`)
+  return lines
+})
+
+async function load(): Promise<void> {
+  try {
+    data.value = await rhythmApi.overview()
+  } catch (error) {
+    notify(messageOf(error), true)
+  }
+}
+
+async function start(): Promise<void> {
+  if (playing.value || submitting.value) return
+  if (!(await identity.requireLogin('/bet?sub=challenge'))) return
+  if (!loggedIn.value) {
+    notify('请先登录后再挑战', true)
+    return
+  }
+  result.value = null
+  playing.value = true
+  let res
+  try {
+    res = await game.value!.startChallenge()
+  } catch {
+    return // cancelled / unmounted
+  } finally {
+    playing.value = false
+  }
+  submitting.value = true
+  try {
+    const out = await rhythmApi.submit({
+      client_id: res.clientId,
+      duration_ms: res.durationMs,
+      passed_notes: res.passedNotes,
+      score: res.score,
+      tier: res.tier,
+      avg_score: res.avgScore,
+    })
+    result.value = { attempt: out.attempt, duration_ms: res.durationMs }
+    if (data.value) data.value.rewards = out.rewards
+    await load()
+  } catch (error) {
+    notify(`成绩提交失败：${messageOf(error)}`, true)
+  } finally {
+    submitting.value = false
+  }
+}
+
+function giveUp(): void {
+  game.value?.giveUp()
+}
+
+const KIND_LABEL: Record<RhythmRewardKind, string> = { day: '今日奖励', next: '次日补领', week: '周奖励', month: '月奖励' }
+
+async function claim(kind: RhythmRewardKind, period: string): Promise<void> {
+  claiming.value = kind
+  try {
+    const res = await rhythmApi.claim({ kind, period })
+    identity.setBalance(res.balance)
+    if (data.value) data.value.rewards = res.rewards
+    notify(`${KIND_LABEL[kind]}已领取 ${res.credited} 积分，当前余额 ${res.balance}`)
+    await load()
+  } catch (error) {
+    notify(messageOf(error), true)
+  } finally {
+    claiming.value = ''
+  }
+}
+
+interface PeriodRow { kind: RhythmRewardKind; label: string; hint: string; r: RhythmPeriodReward }
+const periodRows = computed<PeriodRow[]>(() => {
+  const rw = rewards.value
+  if (!rw) return []
+  const c = config.value as { reward?: { week_multiplier: number; month_multiplier: number } }
+  return [
+    { kind: 'next', label: '次日补领', hint: '上一个工作日的榜首，可再领一份同额奖励', r: rw.next },
+    { kind: 'week', label: `周奖励 ×${c.reward?.week_multiplier ?? 2}`, hint: '上周（周一至周五）榜首，本周内领取', r: rw.week },
+    { kind: 'month', label: `月奖励 ×${c.reward?.month_multiplier ?? 3}`, hint: '上月榜首，本月内领取', r: rw.month },
+  ]
+})
+
+function periodState(r: RhythmPeriodReward): string {
+  if (r.claimed) return '已领取'
+  if (r.claimable) return '可领取'
+  if (!r.champion) return '暂无冠军'
+  return r.is_champion ? '暂不可领' : '仅冠军可领'
+}
+
+const isMine = (row: RhythmBoardRow) => !!board.value?.mine && row.user_id === board.value.mine.user_id
+
+onMounted(async () => {
+  await identity.refresh().catch(() => undefined)
+  await load()
+})
+</script>
+
+<template>
+  <div class="rc">
+    <div v-if="notice" class="rc-notice" :class="{ 'is-error': noticeError }">{{ notice }}</div>
+
+    <section class="rc-section">
+      <h2 class="rc-title">🥁 节奏挑战</h2>
+      <p class="rc-rules">
+        按住空格（触屏按住下方大按钮）跟随<strong>长条</strong>收紧、松开放松，遇到<strong>短块</strong>快速点按。
+        每个音符有通过线，随时间从 {{ ch.start_threshold }} 分逐步升到 {{ ch.end_threshold }} 分；
+        未达线扣 1 条命，共 {{ ch.lives }} 条命，命用完挑战结束，得分越高排名越靠前。
+        休息日（周末/节假日）也能挑战并领取每日奖励，但<strong>不参与排名</strong>。
+      </p>
+      <RhythmGame ref="game" :config="config" :show-figure="true" :disabled="submitting" />
+      <div class="rc-actions">
+        <button class="rc-btn rc-btn-primary" type="button" :disabled="playing || submitting" @click="start">
+          {{ submitting ? '提交中…' : playing ? '挑战中…' : '开始挑战' }}
+        </button>
+        <button v-if="playing" class="rc-btn rc-btn-ghost" type="button" @click="giveUp">放弃 / 结束</button>
+        <span v-if="!loggedIn" class="rc-guest">登录后才能挑战并领取奖励，目前仅可查看规则与榜单。</span>
+      </div>
+
+      <div v-if="result" class="rc-result">
+        <div class="rc-result-head">🎉 本次成绩</div>
+        <div class="rc-result-grid">
+          <div><small>得分</small><b>{{ result.attempt.score }}</b></div>
+          <div><small>用时</small><b>{{ durationText(result.duration_ms) }}</b></div>
+          <div><small>段位</small><b>{{ tierName(result.attempt.tier) }}</b></div>
+          <div><small>今日第几次</small><b>{{ result.attempt.attempt_no }}</b></div>
+          <div><small>次数系数</small><b>{{ coefText(result.attempt.coef_bp) }}</b></div>
+          <div><small>计入奖励分</small><b>{{ result.attempt.eligible_points }}</b></div>
+        </div>
+      </div>
+    </section>
+
+    <section v-if="rewards" class="rc-section">
+      <h2 class="rc-title">🎁 奖励</h2>
+      <div class="rc-reward-main">
+        <div class="rc-reward-nums">
+          <div><small>今日次数</small><b>{{ rewards.day.attempts }}</b></div>
+          <div><small>最高原始分</small><b>{{ rewards.day.best_score }}</b></div>
+          <div><small>最高计入分</small><b>{{ rewards.day.best_eligible }}</b></div>
+          <div><small>今日打卡积分</small><b>{{ rewards.day.checkin_points }}</b></div>
+          <div><small>上限（打卡 25%）</small><b>{{ rewards.day.cap }}</b></div>
+          <div><small>下一次系数</small><b>{{ coefText(rewards.day.next_coef_bp) }}</b></div>
+        </div>
+        <div class="rc-claim-row">
+          <div class="rc-claim-info">
+            <span class="rc-claim-label">今日奖励</span>
+            <strong>{{ rewards.day.amount }} 积分</strong>
+            <span class="rc-claim-state">{{ rewards.day.claimed ? '已领取' : rewards.day.claimable ? '可领取' : '暂不可领' }}</span>
+          </div>
+          <button
+            class="rc-btn rc-btn-primary"
+            type="button"
+            :disabled="!rewards.day.claimable || !!claiming"
+            @click="claim('day', rewards.day.period)"
+          >{{ claiming === 'day' ? '领取中…' : '领取' }}</button>
+        </div>
+        <p class="rc-tip">
+          奖励 = 取（得分 × 次数系数）的最高值，且不超过今日打卡积分的 25%。{{ rewards.day.ranked ? '' : '今天是休息日：可以挑战并领取每日奖励，但不参与排名。' }}
+        </p>
+        <button class="rc-link" type="button" @click="showCoef = !showCoef">{{ showCoef ? '收起' : '查看' }}次数系数说明</button>
+        <ul v-if="showCoef" class="rc-coef">
+          <li v-for="line in coefLines" :key="line">{{ line }}</li>
+          <li>次数越多系数越低，尽量用前几次打出好成绩。</li>
+        </ul>
+      </div>
+
+      <div v-for="p in periodRows" :key="p.kind" class="rc-claim-row">
+        <div class="rc-claim-info">
+          <span class="rc-claim-label">{{ p.label }}</span>
+          <span class="rc-claim-hint">{{ p.hint }}</span>
+          <span class="rc-claim-hint">冠军：{{ p.r.champion ? '@' + p.r.champion : '—' }}<template v-if="p.r.is_champion">（就是你）</template></span>
+          <strong>{{ p.r.amount }} 积分 <em>{{ periodState(p.r) }}</em></strong>
+        </div>
+        <button
+          class="rc-btn rc-btn-primary"
+          type="button"
+          :disabled="!p.r.claimable || !!claiming"
+          @click="claim(p.kind, p.r.period)"
+        >{{ claiming === p.kind ? '领取中…' : '领取' }}</button>
+      </div>
+    </section>
+
+    <section class="rc-section">
+      <h2 class="rc-title">🏆 排行榜</h2>
+      <div class="rc-tabs">
+        <button
+          v-for="t in boardTabs"
+          :key="t.key"
+          type="button"
+          class="rc-tab"
+          :class="{ active: boardKey === t.key }"
+          @click="boardKey = t.key"
+        >{{ t.label }}</button>
+      </div>
+      <p v-if="board && !board.ranked" class="rc-tip">休息日不参与排名，此榜仅展示最近一个工作日区间的成绩。</p>
+      <ScrollTable :min-rows="4" :max-rows="10" :row-height="48">
+        <table class="rank-table">
+          <thead>
+            <tr><th>排名</th><th>用户名</th><th>得分</th><th>用时</th><th>段位</th></tr>
+          </thead>
+          <tbody>
+            <tr v-if="!data"><td colspan="5" class="rc-empty">正在读取榜单…</td></tr>
+            <tr v-else-if="!board?.rows.length"><td colspan="5" class="rc-empty">还没有成绩，来当第一个吧。</td></tr>
+            <tr v-for="row in board?.rows ?? []" :key="row.user_id" :class="{ 'current-user': isMine(row) }">
+              <td>
+                <span v-if="row.rank <= 3" class="rank-badge" :class="`rank-${row.rank}`">{{ row.rank }}</span>
+                <template v-else>{{ row.rank }}</template>
+              </td>
+              <td>@{{ row.username }}</td>
+              <td>{{ row.score }}</td>
+              <td>{{ durationText(row.duration_ms) }}</td>
+              <td>{{ tierName(row.tier) }}</td>
+            </tr>
+            <template v-if="mineOutside && board?.mine">
+              <tr><td colspan="5" class="rc-empty">…</td></tr>
+              <tr class="current-user">
+                <td>{{ board.mine.rank }}</td>
+                <td>@{{ board.mine.username }}（我）</td>
+                <td>{{ board.mine.score }}</td>
+                <td>{{ durationText(board.mine.duration_ms) }}</td>
+                <td>{{ tierName(board.mine.tier) }}</td>
+              </tr>
+            </template>
+          </tbody>
+        </table>
+      </ScrollTable>
+    </section>
+  </div>
+</template>
+
+<style scoped>
+.rc-notice {
+  padding: 10px 14px;
+  border-radius: 10px;
+  background: rgba(13, 148, 136, 0.12);
+  color: #0f766e;
+  font-size: 14px;
+  margin-bottom: 16px;
+}
+.rc-notice.is-error { background: rgba(220, 38, 38, 0.1); color: #b91c1c; }
+.rc-section {
+  background: #fff;
+  border: 1px solid #e6eeed;
+  border-radius: 16px;
+  padding: 20px;
+  margin-bottom: 18px;
+}
+.rc-title { font-size: 16px; font-weight: 700; margin: 0 0 14px; color: #1f2937; }
+.rc-rules { font-size: 13px; line-height: 1.7; color: #5b6b6a; margin: 0 0 14px; }
+.rc-rules strong { color: #0f766e; }
+.rc-tip {
+  font-size: 12px;
+  color: #b45309;
+  background: rgba(217, 119, 6, 0.08);
+  border: 1px solid rgba(217, 119, 6, 0.2);
+  border-radius: 10px;
+  padding: 8px 12px;
+  margin: 10px 0;
+  line-height: 1.5;
+}
+.rc-actions { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-top: 14px; }
+.rc-guest { font-size: 12px; color: #9aa8a6; }
+.rc-btn {
+  border: none;
+  border-radius: 10px;
+  padding: 10px 18px;
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: opacity 0.15s;
+}
+.rc-btn:disabled { opacity: 0.5; cursor: not-allowed; }
+.rc-btn-primary { background: #0d9488; color: #fff; }
+.rc-btn-primary:hover:not(:disabled) { background: #0f766e; }
+.rc-btn-ghost { background: transparent; color: #6b7c7a; border: 1px solid #d1dbd9; }
+.rc-btn-ghost:hover:not(:disabled) { border-color: #f0a3a3; color: #dc2626; }
+.rc-result {
+  margin-top: 16px;
+  padding: 14px;
+  border-radius: 12px;
+  background: rgba(20, 184, 166, 0.07);
+  border: 1px solid rgba(20, 184, 166, 0.2);
+}
+.rc-result-head { font-size: 14px; font-weight: 700; color: #0f766e; margin-bottom: 10px; }
+.rc-result-grid, .rc-reward-nums {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(110px, 1fr));
+  gap: 8px;
+}
+.rc-result-grid > div, .rc-reward-nums > div {
+  padding: 8px 10px;
+  background: #fff;
+  border: 1px solid #e6eeed;
+  border-radius: 10px;
+  text-align: center;
+}
+.rc-result-grid small, .rc-reward-nums small { display: block; font-size: 11px; color: #7a8a89; }
+.rc-result-grid b, .rc-reward-nums b { font-size: 16px; color: #134e4a; font-variant-numeric: tabular-nums; }
+.rc-reward-main { margin-bottom: 14px; }
+.rc-claim-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px;
+  border-radius: 12px;
+  background: rgba(20, 184, 166, 0.07);
+  margin-top: 10px;
+}
+.rc-claim-info { display: flex; flex-direction: column; gap: 3px; font-size: 13px; color: #374151; min-width: 0; }
+.rc-claim-label { font-weight: 700; }
+.rc-claim-hint { font-size: 12px; color: #7a8a89; }
+.rc-claim-info strong { color: #0d9488; }
+.rc-claim-info em { font-style: normal; font-size: 12px; font-weight: 500; color: #7a8a89; margin-left: 6px; }
+.rc-claim-state { font-size: 12px; color: #7a8a89; }
+.rc-link {
+  background: none;
+  border: none;
+  padding: 0;
+  font-size: 12px;
+  color: #0d9488;
+  cursor: pointer;
+  text-decoration: underline;
+}
+.rc-coef { margin: 8px 0 0; padding-left: 20px; font-size: 12px; color: #5b6b6a; line-height: 1.7; }
+.rc-tabs { display: flex; gap: 8px; margin-bottom: 12px; }
+.rc-tab {
+  height: 30px;
+  padding: 0 14px;
+  border-radius: 999px;
+  border: 1px solid #d7e3e1;
+  background: #fff;
+  color: #374151;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.rc-tab:hover { border-color: #0d9488; color: #0f766e; }
+.rc-tab.active { background: #0d9488; border-color: #0d9488; color: #fff; }
+.rc-empty { text-align: center !important; color: #9aa8a6 !important; font-weight: 400 !important; }
+</style>
