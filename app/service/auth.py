@@ -14,9 +14,10 @@ from app.infrastructure.database import execute
 from app.utils import timeutil
 from app.utils.exceptions import APIError
 
-SESSION_COOKIE = "linuxdo_session"
-VISITOR_COOKIE = "checkin_visitor"
-OAUTH_COOKIE = "oauth_state"
+_COOKIE_SUFFIX = "" if Settings.COOKIE_PATH == "/" else "_" + re.sub(r"[^A-Za-z0-9]+", "_", Settings.COOKIE_PATH.strip("/"))
+SESSION_COOKIE = f"linuxdo_session{_COOKIE_SUFFIX}"
+VISITOR_COOKIE = f"checkin_visitor{_COOKIE_SUFFIX}"
+OAUTH_COOKIE = f"oauth_state{_COOKIE_SUFFIX}"
 OAUTH_COOKIE_SECONDS = 600
 NEXT_PATHS = frozenset({"/", "/practice", "/shop", "/donate", "/admin"})
 
