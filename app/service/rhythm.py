@@ -18,7 +18,7 @@ import arrow
 from app.config import Settings
 from app.infrastructure.database import fetch, fetch_one, write_txn
 from app.infrastructure.database.schemas import RhythmAttempt, RhythmReward
-from app.service import checkin, credits, rhythm_config, review, workdays
+from app.service import checkin, credits, rhythm_config, review, titles, workdays
 from app.utils import timeutil
 from app.utils.exceptions import APIError
 
@@ -39,6 +39,21 @@ def attempt_coefficient(reward: dict, attempt_no: int) -> int:
         if attempt_no <= tier["through"]:
             return tier["bp"]
     return reward["rest_bp"]
+
+
+_TICKET_LABELS = {"single": "单抽券", "ten": "十连券", "hundred": "百连券"}
+
+
+def rank_ticket_for(reward: dict, rank: int | None) -> dict | None:
+    """按配置返回某日榜名次应得的抽卡券奖励；未入围返回 None。"""
+    if rank is None or rank <= 0:
+        return None
+    for tier in reward.get("rank_ticket_tiers") or []:
+        if rank <= tier["through"]:
+            ttype = tier["ticket_type"]
+            return {"ticket_type": ttype, "count": int(tier["count"]),
+                    "label": _TICKET_LABELS.get(ttype, ttype)}
+    return None
 
 
 def _week_start(d: date) -> date:
@@ -68,11 +83,26 @@ def _attempt_payload(body: dict, cfg: dict) -> dict:
         raise APIError("平均分须为 0–100 的数字", 400)
     seconds = duration_ms / 1000
     challenge = cfg["challenge"]
-    if passed_notes > seconds / 0.25 + 3:
+    min_gap = min(challenge["gap"])
+    min_tap_sp = min(challenge["tap_spacing"])
+    burst_max = max(1, challenge["tap_burst_max"])
+    # 按音符实际占用时间计算理论最大密度（含 burst 与 gap）与最大每秒得分率。
+    burst_span = max(0.25, (burst_max - 1) * min_tap_sp + min_gap)
+    max_tap_rate = burst_max / burst_span
+    if passed_notes > math.ceil(seconds * max_tap_rate) + 3:
         raise APIError("通过音符数与时长不符", 400)
     longest = max(challenge["hold_max"])
+    shortest = min(challenge["hold_min"])
     per_note = max(challenge["base_tap"], challenge["base_hold"] + challenge["base_hold_per_sec"] * longest)
-    if score > math.ceil(passed_notes * per_note * 4):
+    tap_dps = max_tap_rate * challenge["base_tap"] * 4
+    hold_dps = max(
+        (challenge["base_hold"] + challenge["base_hold_per_sec"] * shortest) / max(0.5, shortest + min_gap),
+        (challenge["base_hold"] + challenge["base_hold_per_sec"] * longest) / max(0.5, longest + min_gap),
+    ) * 4
+    max_dps = max(tap_dps, hold_dps)
+    max_by_count = math.ceil(passed_notes * per_note * 4)
+    max_by_time = math.ceil((seconds + 2) * max_dps * 1.25)
+    if score > min(max_by_count, max_by_time):
         raise APIError("得分超出理论上限", 400)
     if tier > min(TIER_COUNT - 1, int(seconds // TIER_SECONDS)):
         raise APIError("段位与时长不符", 400)
@@ -221,6 +251,14 @@ async def _claimed(user_id: str, kind: str, period: str) -> bool:
                                 user_id, kind, period))
 
 
+async def _rank_of(days: list[date], user_id: str) -> tuple[int | None, dict | None]:
+    """返回 (该用户在给定工作日集合的名次 1-based, 榜首行)。"""
+    rows = await _ranked_rows([d.isoformat() for d in days])
+    champion = rows[0] if rows else None
+    rank = next((i + 1 for i, row in enumerate(rows) if row["user_id"] == user_id), None)
+    return rank, champion
+
+
 async def _champion_reward(kind: str, days: list[date], user_id: str, cfg: dict) -> tuple[int, dict | None]:
     """返回 (该用户在此周期可领金额, 榜首行)。非榜首为 0。"""
     champion = await _champion(days)
@@ -241,6 +279,7 @@ async def rewards_view(user: dict, *, today: str | None = None, cfg: dict | None
     claimed = await _claimed(user["id"], "day", day_period)
     result: dict[str, Any] = {
         "day": {**daily, "period": day_period, "claimed": claimed, "ranked": await workdays.is_workday(today_date),
+                "has_checkin": daily["checkin_points"] > 0,
                 "claimable": daily["amount"] > 0 and not claimed,
                 "next_coef_bp": attempt_coefficient(cfg["reward"], daily["attempts"] + 1)},
     }
@@ -248,9 +287,25 @@ async def rewards_view(user: dict, *, today: str | None = None, cfg: dict | None
         period, days = targets[kind]
         amount, champion = await _champion_reward(kind, days, user["id"], cfg)
         claimed = await _claimed(user["id"], kind, period)
-        result[kind] = {"period": period, "amount": amount, "claimed": claimed, "claimable": amount > 0 and not claimed,
-                        "champion": champion["username"] if champion else None,
-                        "is_champion": bool(champion and champion["user_id"] == user["id"])}
+        entry: dict[str, Any] = {
+            "period": period, "amount": amount, "claimed": claimed,
+            "claimable": amount > 0 and not claimed,
+            "champion": champion["username"] if champion else None,
+            "is_champion": bool(champion and champion["user_id"] == user["id"]),
+        }
+        if kind == "next":
+            rank, _ = await _rank_of(days, user["id"])
+            ticket_reward = rank_ticket_for(cfg["reward"], rank)
+            tickets_claimed = await titles.rhythm_rank_tickets_claimed(user["id"], period)
+            tickets_claimable = ticket_reward is not None and not tickets_claimed
+            entry.update({
+                "rank": rank,
+                "tickets": ticket_reward,
+                "tickets_claimed": tickets_claimed,
+                "tickets_claimable": tickets_claimable,
+                "claimable": (amount > 0 and not claimed) or tickets_claimable,
+            })
+        result[kind] = entry
     return result
 
 
@@ -261,26 +316,49 @@ async def claim_reward(user: dict, body: dict) -> dict:
     cfg = await get_config()
     now = timeutil.now()
     today = timeutil.day_key(now)
+    tickets_granted = None
+    credited = 0
     async with write_txn():
         await review.check_review(user["id"], today)
         targets = await _targets(date.fromisoformat(today))
         expected, days = targets[kind]
         if period != expected:
             raise APIError("该周期的奖励已过期或尚未开放", 409)
-        if await _claimed(user["id"], kind, period):
-            raise APIError("该奖励已领取", 409)
-        if kind == "day":
-            amount = (await _day_reward(user["id"], today, cfg))["amount"]
-        else:
+        if kind == "next":
+            points_claimed = await _claimed(user["id"], kind, period)
             amount, _ = await _champion_reward(kind, days, user["id"], cfg)
-        if amount <= 0:
-            raise APIError("暂无可领取的积分", 409)
-        await RhythmReward.create(user_id=user["id"], username=user["username"], kind=kind, period=period,
-                                  amount=amount, created_at=now)
-        await credits.credit_bet(user, amount, "rhythm_reward", f"{kind}:{period}:{user['id']}", now)
+            rank, _ = await _rank_of(days, user["id"])
+            ticket_reward = rank_ticket_for(cfg["reward"], rank)
+            tickets_claimed = await titles.rhythm_rank_tickets_claimed(user["id"], period)
+            can_points = amount > 0 and not points_claimed
+            can_tickets = ticket_reward is not None and not tickets_claimed
+            if not can_points and not can_tickets:
+                raise APIError("该奖励已领取" if (points_claimed or tickets_claimed) else "暂无可领取的积分或抽卡券", 409)
+            if can_points:
+                await RhythmReward.create(user_id=user["id"], username=user["username"], kind=kind, period=period,
+                                          amount=amount, created_at=now)
+                await credits.credit_bet(user, amount, "rhythm_reward", f"{kind}:{period}:{user['id']}", now)
+                credited = amount
+            if can_tickets and ticket_reward is not None:
+                await titles.grant_rhythm_rank_tickets(
+                    user["id"], period, ticket_reward["ticket_type"], ticket_reward["count"], now)
+                tickets_granted = ticket_reward
+        else:
+            if await _claimed(user["id"], kind, period):
+                raise APIError("该奖励已领取", 409)
+            if kind == "day":
+                amount = (await _day_reward(user["id"], today, cfg))["amount"]
+            else:
+                amount, _ = await _champion_reward(kind, days, user["id"], cfg)
+            if amount <= 0:
+                raise APIError("暂无可领取的积分", 409)
+            await RhythmReward.create(user_id=user["id"], username=user["username"], kind=kind, period=period,
+                                      amount=amount, created_at=now)
+            await credits.credit_bet(user, amount, "rhythm_reward", f"{kind}:{period}:{user['id']}", now)
+            credited = amount
         balance = await credits.balance_of(user["id"])
-    return {"kind": kind, "period": period, "credited": amount, "balance": balance,
-            "rewards": await rewards_view(user, today=today, cfg=cfg)}
+    return {"kind": kind, "period": period, "credited": credited, "tickets_granted": tickets_granted,
+            "balance": balance, "rewards": await rewards_view(user, today=today, cfg=cfg)}
 
 
 # ── 总览 ──────────────────────────────────────────────────────────────────────

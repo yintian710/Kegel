@@ -21,6 +21,12 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "attempt_tiers": [{"through": 5, "bp": 10000}, {"through": 10, "bp": 9000}, {"through": 20, "bp": 8000}],
         "rest_bp": 5000,
         "week_multiplier": 2, "month_multiplier": 3,
+        "rank_ticket_tiers": [
+            {"through": 1, "ticket_type": "ten", "count": 2},
+            {"through": 3, "ticket_type": "ten", "count": 1},
+            {"through": 5, "ticket_type": "single", "count": 5},
+            {"through": 10, "ticket_type": "single", "count": 3},
+        ],
     },
 }
 
@@ -36,7 +42,8 @@ _CHALLENGE_SPEC: dict[str, tuple[str, float, float]] = {
     "base_tap": ("int", 0, 1000), "base_hold": ("int", 0, 1000), "base_hold_per_sec": ("int", 0, 1000),
     "quality_pow": ("float", 1, 8), "combo_cap": ("int", 1, 1000), "time_cap": ("int", 1, 3600),
 }
-_REWARD_KEYS = {"cap_bp", "attempt_tiers", "rest_bp", "week_multiplier", "month_multiplier"}
+_REWARD_KEYS = {"cap_bp", "attempt_tiers", "rest_bp", "week_multiplier", "month_multiplier", "rank_ticket_tiers"}
+_TICKET_TYPES = {"single", "ten", "hundred"}
 
 
 def merged(raw: Any) -> dict[str, Any]:
@@ -111,4 +118,22 @@ def validate(raw: Any) -> dict[str, Any]:
         normalized.append({"through": through, "bp": _number(tier["bp"], "int", 0, 10000, "次数系数")})
         previous = through
     reward["attempt_tiers"] = normalized
+    rank_tiers = reward.get("rank_ticket_tiers")
+    if rank_tiers is not None:
+        if not isinstance(rank_tiers, list) or len(rank_tiers) > 8:
+            raise APIError("日榜抽卡券分档需为至多 8 档的列表")
+        prev_r, norm_r = 0, []
+        for tier in rank_tiers:
+            if not isinstance(tier, dict) or set(tier) != {"through", "ticket_type", "count"}:
+                raise APIError("日榜抽卡券分档格式错误")
+            through = _number(tier["through"], "int", 1, 100, "名次截止")
+            if through <= prev_r:
+                raise APIError("日榜抽卡券分档名次需递增")
+            ttype = tier["ticket_type"]
+            if ttype not in _TICKET_TYPES:
+                raise APIError("日榜抽卡券类型不支持")
+            count = _number(tier["count"], "int", 1, 100, "抽卡券数量")
+            norm_r.append({"through": through, "ticket_type": ttype, "count": count})
+            prev_r = through
+        reward["rank_ticket_tiers"] = norm_r
     return config

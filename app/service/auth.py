@@ -19,7 +19,26 @@ SESSION_COOKIE = f"linuxdo_session{_COOKIE_SUFFIX}"
 VISITOR_COOKIE = f"checkin_visitor{_COOKIE_SUFFIX}"
 OAUTH_COOKIE = f"oauth_state{_COOKIE_SUFFIX}"
 OAUTH_COOKIE_SECONDS = 600
-NEXT_PATHS = frozenset({"/", "/practice", "/shop", "/donate", "/admin"})
+NEXT_PATHS = frozenset({"/", "/practice", "/shop", "/bet", "/titles", "/leaderboard", "/profile", "/donate", "/admin"})
+NEXT_QUERY_WHITELIST = {"/bet": frozenset({"sub"}), "/titles": frozenset({"tab"})}
+
+
+def sanitize_next_path(next_path: str | None) -> str:
+    """Allow known frontend routes plus minimal safe query keys (e.g. /bet?sub=challenge)."""
+    if not isinstance(next_path, str):
+        return "/"
+    path, sep, query = next_path.partition("?")
+    if path not in NEXT_PATHS:
+        return "/"
+    if not sep or not query or path not in NEXT_QUERY_WHITELIST:
+        return path
+    allowed = NEXT_QUERY_WHITELIST[path]
+    pairs = []
+    for part in query.split("&"):
+        k, has_eq, v = part.partition("=")
+        if has_eq and k in allowed and re.fullmatch(r"[A-Za-z0-9_-]{1,32}", v):
+            pairs.append(f"{k}={v}")
+    return f"{path}?{'&'.join(pairs)}" if pairs else path
 
 
 def _b64(value: bytes) -> str:
@@ -132,8 +151,7 @@ def start_oauth(next_path: str) -> tuple[str, str]:
     """Return (authorize url, signed state cookie value)."""
     if not Settings.oauth_ready():
         raise APIError("尚未配置 LINUX DO Connect", 503)
-    if next_path not in NEXT_PATHS:
-        next_path = "/"
+    next_path = sanitize_next_path(next_path)
     state = secrets.token_urlsafe(32)
     cookie = sign_payload({"purpose": "oauth", "state": state, "next": next_path,
                            "exp": timeutil.now() + OAUTH_COOKIE_SECONDS})
@@ -156,5 +174,4 @@ async def finish_oauth(code: str, state: str, state_cookie: str | None) -> tuple
                   "ON CONFLICT(user_id) DO UPDATE SET username=excluded.username",
                   str(profile["id"]), profile["username"])
     user = {"id": str(profile["id"]), "username": profile["username"], "name": profile.get("name") or profile["username"]}
-    next_path = saved.get("next")
-    return user, next_path if next_path in NEXT_PATHS else "/"
+    return user, sanitize_next_path(saved.get("next"))

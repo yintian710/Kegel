@@ -3,11 +3,13 @@ import { computed, onMounted, ref } from 'vue'
 import {
   rhythm as rhythmApi,
   type RhythmAttempt,
+  type RhythmAttemptInput,
   type RhythmBoardRow,
   type RhythmData,
   type RhythmPeriodReward,
   type RhythmRewardKind,
   type RhythmRewards,
+  type RhythmTicketReward,
 } from '../api'
 import RhythmGame from './RhythmGame.vue'
 import ScrollTable from './ScrollTable.vue'
@@ -25,7 +27,26 @@ const result = ref<{ attempt: RhythmAttempt; duration_ms: number } | null>(null)
 const notice = ref('')
 const noticeError = ref(false)
 const showCoef = ref(false)
+const showRules = ref(false)
+const PENDING_KEY = 'kegel.rhythm.pending'
+const pending = ref<RhythmAttemptInput | null>(null)
 let noticeTimer: number | undefined
+
+function loadPending(): void {
+  try {
+    const raw = localStorage.getItem(PENDING_KEY)
+    pending.value = raw ? (JSON.parse(raw) as RhythmAttemptInput) : null
+  } catch {
+    pending.value = null
+  }
+}
+function savePending(item: RhythmAttemptInput | null): void {
+  pending.value = item
+  try {
+    if (item) localStorage.setItem(PENDING_KEY, JSON.stringify(item))
+    else localStorage.removeItem(PENDING_KEY)
+  } catch { /* ignore storage errors */ }
+}
 
 const boardTabs = [
   { key: 'day', label: '今日' },
@@ -74,6 +95,38 @@ const coefLines = computed(() => {
   return lines
 })
 
+const TICKET_LABEL: Record<string, string> = { single: '单抽券', ten: '十连券', hundred: '百连券' }
+const rankTicketLines = computed(() => {
+  const rw = (config.value as { reward?: { rank_ticket_tiers?: Array<{ through: number; ticket_type: string; count: number }> } }).reward
+  const tiers = rw?.rank_ticket_tiers ?? []
+  const lines: string[] = []
+  let prev = 0
+  for (const t of tiers) {
+    const range = prev + 1 === t.through ? `第 ${t.through} 名` : `第 ${prev + 1}–${t.through} 名`
+    lines.push(`${range}：${t.count} 张${TICKET_LABEL[t.ticket_type] ?? t.ticket_type}`)
+    prev = t.through
+  }
+  return lines
+})
+
+const capPercent = computed(() => {
+  const d = rewards.value?.day
+  if (!d || d.cap <= 0) return 0
+  return Math.min(100, Math.round((d.amount / d.cap) * 100))
+})
+
+const dayGapText = computed(() => {
+  const d = data.value?.board.day
+  if (!d || !d.ranked || !d.mine) return ''
+  if (d.mine.rank === 1) return '当前日榜第 1 名！'
+  const top = d.rows[0]
+  if (!top) return ''
+  const diff = top.score - d.mine.score
+  return `当前第 ${d.mine.rank} 名，距榜首差 ${diff} 分`
+})
+
+const ticketText = (t?: RhythmTicketReward | null) => (t ? `${t.count} 张${t.label}` : '')
+
 async function load(): Promise<void> {
   try {
     data.value = await rhythmApi.overview()
@@ -99,24 +152,36 @@ async function start(): Promise<void> {
   } finally {
     playing.value = false
   }
+  const payload: RhythmAttemptInput = {
+    client_id: res.clientId,
+    duration_ms: res.durationMs,
+    passed_notes: res.passedNotes,
+    score: res.score,
+    tier: res.tier,
+    avg_score: res.avgScore,
+  }
+  await submitPayload(payload)
+}
+
+async function submitPayload(payload: RhythmAttemptInput): Promise<void> {
   submitting.value = true
   try {
-    const out = await rhythmApi.submit({
-      client_id: res.clientId,
-      duration_ms: res.durationMs,
-      passed_notes: res.passedNotes,
-      score: res.score,
-      tier: res.tier,
-      avg_score: res.avgScore,
-    })
-    result.value = { attempt: out.attempt, duration_ms: res.durationMs }
+    const out = await rhythmApi.submit(payload)
+    savePending(null)
+    result.value = { attempt: out.attempt, duration_ms: payload.duration_ms }
     if (data.value) data.value.rewards = out.rewards
     await load()
   } catch (error) {
-    notify(`成绩提交失败：${messageOf(error)}`, true)
+    savePending(payload)
+    notify(`成绩提交失败（已暂存本地，可点击重试）：${messageOf(error)}`, true)
   } finally {
     submitting.value = false
   }
+}
+
+async function retryPending(): Promise<void> {
+  if (!pending.value || submitting.value) return
+  await submitPayload(pending.value)
 }
 
 function giveUp(): void {
@@ -131,7 +196,10 @@ async function claim(kind: RhythmRewardKind, period: string): Promise<void> {
     const res = await rhythmApi.claim({ kind, period })
     identity.setBalance(res.balance)
     if (data.value) data.value.rewards = res.rewards
-    notify(`${KIND_LABEL[kind]}已领取 ${res.credited} 积分，当前余额 ${res.balance}`)
+    const parts: string[] = []
+    if (res.credited > 0) parts.push(`${res.credited} 积分`)
+    if (res.tickets_granted) parts.push(ticketText(res.tickets_granted))
+    notify(`${KIND_LABEL[kind]}已领取 ${parts.join(' + ')}，当前余额 ${res.balance}`)
     await load()
   } catch (error) {
     notify(messageOf(error), true)
@@ -146,22 +214,26 @@ const periodRows = computed<PeriodRow[]>(() => {
   if (!rw) return []
   const c = config.value as { reward?: { week_multiplier: number; month_multiplier: number } }
   return [
-    { kind: 'next', label: '次日补领', hint: '上一个工作日的榜首，可再领一份同额奖励', r: rw.next },
+    { kind: 'next', label: '次日奖励', hint: '上一工作日冠军再领一份积分；前 10 名额外领抽卡券', r: rw.next },
     { kind: 'week', label: `周奖励 ×${c.reward?.week_multiplier ?? 2}`, hint: '上周（周一至周五）榜首，本周内领取', r: rw.week },
     { kind: 'month', label: `月奖励 ×${c.reward?.month_multiplier ?? 3}`, hint: '上月榜首，本月内领取', r: rw.month },
   ]
 })
 
 function periodState(r: RhythmPeriodReward): string {
-  if (r.claimed) return '已领取'
+  const hasTickets = !!r.tickets
   if (r.claimable) return '可领取'
+  if (hasTickets && r.tickets_claimed && (!r.is_champion || r.claimed)) return '已领取'
+  if (r.claimed && !r.tickets_claimable) return '已领取'
   if (!r.champion) return '暂无冠军'
-  return r.is_champion ? '暂不可领' : '仅冠军可领'
+  if (r.is_champion && r.amount === 0 && !r.tickets_claimable) return '冠军当日未打卡，积分不可领'
+  return r.is_champion || hasTickets ? '暂不可领' : '仅冠军/前十可领'
 }
 
 const isMine = (row: RhythmBoardRow) => !!board.value?.mine && row.user_id === board.value.mine.user_id
 
 onMounted(async () => {
+  loadPending()
   await identity.refresh().catch(() => undefined)
   await load()
 })
@@ -174,22 +246,34 @@ onMounted(async () => {
     <section class="rc-section">
       <h2 class="rc-title">🥁 节奏挑战</h2>
       <p class="rc-rules">
-        按住空格（触屏按住下方大按钮）跟随<strong>长条</strong>收紧、松开放松，遇到<strong>短块</strong>快速点按。
-        每个音符有通过线，随时间从 {{ ch.start_threshold }} 分逐步升到 {{ ch.end_threshold }} 分；
-        未达线扣 1 条命，共 {{ ch.lives }} 条命，命用完挑战结束，得分越高排名越靠前。
-        休息日（周末/节假日）也能挑战并领取每日奖励，但<strong>不参与排名</strong>。
+        按住空格（触屏按住大按钮）跟<strong>长条</strong>收紧、<strong>短块</strong>快点。共 {{ ch.lives }} 条命，通过线随时间从 {{ ch.start_threshold }} 升至 {{ ch.end_threshold }} 分。
+        <button class="rc-link" type="button" @click="showRules = !showRules">{{ showRules ? '收起规则' : '规则与奖励说明' }}</button>
       </p>
+      <div v-if="showRules" class="rc-rules-box">
+        <p>休息日（周末/节假日）也能挑战并领取每日奖励，但不参与排名。</p>
+        <p>每日奖励 = 当天各局（得分 × 次数系数）最高值，封顶为当日打卡积分的 25%（须完成当日打卡才能解锁）。</p>
+        <div v-if="rankTicketLines.length">
+          <strong>工作日日榜抽卡券（次日领取）：</strong>
+          <span v-for="(line, i) in rankTicketLines" :key="line">{{ i ? ' · ' : '' }}{{ line }}</span>
+        </div>
+      </div>
       <RhythmGame ref="game" :config="config" :show-figure="true" :disabled="submitting" />
       <div class="rc-actions">
         <button class="rc-btn rc-btn-primary" type="button" :disabled="playing || submitting" @click="start">
           {{ submitting ? '提交中…' : playing ? '挑战中…' : '开始挑战' }}
         </button>
         <button v-if="playing" class="rc-btn rc-btn-ghost" type="button" @click="giveUp">放弃 / 结束</button>
+        <button v-if="pending && !playing" class="rc-btn rc-btn-warn" type="button" :disabled="submitting" @click="retryPending">
+          重试提交上次成绩（{{ pending.score }} 分）
+        </button>
         <span v-if="!loggedIn" class="rc-guest">登录后才能挑战并领取奖励，目前仅可查看规则与榜单。</span>
       </div>
 
       <div v-if="result" class="rc-result">
-        <div class="rc-result-head">🎉 本次成绩</div>
+        <div class="rc-result-head">
+          🎉 本次成绩
+          <span v-if="dayGapText" class="rc-result-rank">{{ dayGapText }}</span>
+        </div>
         <div class="rc-result-grid">
           <div><small>得分</small><b>{{ result.attempt.score }}</b></div>
           <div><small>用时</small><b>{{ durationText(result.duration_ms) }}</b></div>
@@ -212,6 +296,16 @@ onMounted(async () => {
           <div><small>上限（打卡 25%）</small><b>{{ rewards.day.cap }}</b></div>
           <div><small>下一次系数</small><b>{{ coefText(rewards.day.next_coef_bp) }}</b></div>
         </div>
+        <div v-if="rewards.day.cap > 0" class="rc-progress-wrap">
+          <div class="rc-progress-head">
+            <span>今日封顶进度</span>
+            <span>{{ rewards.day.amount }} / {{ rewards.day.cap }} 积分（{{ capPercent }}%）</span>
+          </div>
+          <div class="rc-progress-bar"><div class="rc-progress-fill" :style="{ width: `${capPercent}%` }"></div></div>
+        </div>
+        <p v-else-if="rewards.day.has_checkin === false" class="rc-tip">
+          今日尚未完成打卡：先回首页打卡后即可解锁今日奖励积分（以及作为冠军时的周/月/次日积分）。
+        </p>
         <div class="rc-claim-row">
           <div class="rc-claim-info">
             <span class="rc-claim-label">今日奖励</span>
@@ -240,7 +334,12 @@ onMounted(async () => {
           <span class="rc-claim-label">{{ p.label }}</span>
           <span class="rc-claim-hint">{{ p.hint }}</span>
           <span class="rc-claim-hint">冠军：{{ p.r.champion ? '@' + p.r.champion : '—' }}<template v-if="p.r.is_champion">（就是你）</template></span>
-          <strong>{{ p.r.amount }} 积分 <em>{{ periodState(p.r) }}</em></strong>
+          <span v-if="p.kind === 'next' && p.r.rank" class="rc-claim-hint">你的上工作日名次：第 {{ p.r.rank }} 名</span>
+          <strong>
+            {{ p.r.amount }} 积分
+            <template v-if="p.r.tickets"> + {{ ticketText(p.r.tickets) }}</template>
+            <em>{{ periodState(p.r) }}</em>
+          </strong>
         </div>
         <button
           class="rc-btn rc-btn-primary"
@@ -345,6 +444,23 @@ onMounted(async () => {
 .rc-btn-primary:hover:not(:disabled) { background: #0f766e; }
 .rc-btn-ghost { background: transparent; color: #6b7c7a; border: 1px solid #d1dbd9; }
 .rc-btn-ghost:hover:not(:disabled) { border-color: #f0a3a3; color: #dc2626; }
+.rc-btn-warn { background: #d97706; color: #fff; }
+.rc-btn-warn:hover:not(:disabled) { background: #b45309; }
+.rc-rules-box {
+  background: #f5f9f8;
+  border: 1px solid #d7e3e1;
+  border-radius: 10px;
+  padding: 10px 14px;
+  margin: -6px 0 14px;
+  font-size: 12px;
+  color: #4b5c5b;
+  line-height: 1.7;
+}
+.rc-rules-box p { margin: 0 0 4px; }
+.rc-progress-wrap { margin-top: 10px; }
+.rc-progress-head { display: flex; justify-content: space-between; font-size: 12px; color: #5b6b6a; margin-bottom: 4px; }
+.rc-progress-bar { height: 8px; border-radius: 999px; background: #e6eeed; overflow: hidden; }
+.rc-progress-fill { height: 100%; background: linear-gradient(90deg, #14b8a6, #0d9488); transition: width 0.25s ease; }
 .rc-result {
   margin-top: 16px;
   padding: 14px;
@@ -352,7 +468,8 @@ onMounted(async () => {
   background: rgba(20, 184, 166, 0.07);
   border: 1px solid rgba(20, 184, 166, 0.2);
 }
-.rc-result-head { font-size: 14px; font-weight: 700; color: #0f766e; margin-bottom: 10px; }
+.rc-result-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; font-size: 14px; font-weight: 700; color: #0f766e; margin-bottom: 10px; }
+.rc-result-rank { font-size: 12px; font-weight: 600; color: #0d9488; }
 .rc-result-grid, .rc-reward-nums {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(110px, 1fr));

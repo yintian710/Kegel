@@ -28,7 +28,7 @@ async def checkin_entry(user, day, amount=1000):
 _counter = {"n": 0}
 
 
-def attempt_body(score, *, passed=40, duration=12000, tier=0, client_id=None, avg=90):
+def attempt_body(score, *, passed=24, duration=12000, tier=0, client_id=None, avg=90):
     _counter["n"] += 1
     return {"client_id": client_id or f"rhythm-attempt-{_counter['n']:08d}", "duration_ms": duration,
             "passed_notes": passed, "score": score, "tier": tier, "avg_score": avg}
@@ -157,7 +157,8 @@ async def test_day_reward_uses_best_eligible_and_caps_at_quarter_of_checkin(clie
     assert [(r["kind"], r["delta"]) for r in ledger] == [("rhythm_reward", 250)]
     # 只能领一次；继续刷也不能再领
     assert (await client.request("/api/rhythm/rewards/claim", {"kind": "day", "period": "2026-10-26"}, user=1))[0] == 409
-    await play(client, 1, 2000)
+    client.clock.advance(20)
+    await play(client, 1, 2000, duration=30000, passed=50)
     assert (await client.request("/api/rhythm/rewards/claim", {"kind": "day", "period": "2026-10-26"}, user=1))[0] == 409
     assert await balance(1) == 250
 
@@ -185,7 +186,7 @@ async def test_day_reward_requires_checkin_points_and_attempts(client):
 async def test_activity_multiplier_does_not_inflate_the_cap(client):
     # entries.amount 存的是未乘活动倍率的快照；封顶只看它
     await checkin_entry(5, "2026-10-26", 400)
-    await play(client, 5, 5000, passed=80, duration=25000)
+    await play(client, 5, 5000, passed=100, duration=70000)
     _, data = await client.request("/api/rhythm", user=5)
     assert data["rewards"]["day"]["cap"] == 100 and data["rewards"]["day"]["amount"] == 100
 
@@ -255,6 +256,8 @@ async def test_champion_bonuses_next_workday_week_and_month(client):
     assert two["rewards"]["next"]["period"] == "2026-10-26" and two["rewards"]["next"]["amount"] == 250
     assert two["rewards"]["next"]["claimable"] is True and one["rewards"]["next"]["amount"] == 0
     assert one["rewards"]["next"]["champion"] == "user2"
+    code, one_claim = await client.request("/api/rhythm/rewards/claim", {"kind": "next", "period": "2026-10-26"}, user=1)
+    assert code == 200 and one_claim["credited"] == 0 and one_claim["tickets_granted"]["ticket_type"] == "ten"
     assert (await client.request("/api/rhythm/rewards/claim", {"kind": "next", "period": "2026-10-26"}, user=1))[0] == 409
     code, claim = await client.request("/api/rhythm/rewards/claim", {"kind": "next", "period": "2026-10-26"}, user=2)
     assert code == 200 and claim["credited"] == 250 and await balance(2) == 250
@@ -264,7 +267,7 @@ async def test_champion_bonuses_next_workday_week_and_month(client):
     client.clock.value = START + 4 * DAY
     await checkin_entry(4, "2026-10-30", 1000)
     await checkin_entry(5, "2026-10-30", 1000)
-    await play(client, 4, 3000, passed=80, duration=25000)
+    await play(client, 4, 3000, passed=80, duration=45000)
     await play(client, 5, 100)
     # 周六：休息日不能领周五榜首的次日补领，也不参与排名
     client.clock.value = START + 5 * DAY
@@ -325,3 +328,58 @@ async def test_practice_accepts_rhythm_mode_records(client):
     assert (await client.request("/api/practice/records", {**body, "round_id": "rhythm-round-0000002", "mode": "bogus"}, user=1))[0] == 400
     row = await fetch_one("SELECT mode FROM training_records WHERE user_id='1'")
     assert row["mode"] == "rhythm"
+
+
+# ── 日榜抽卡券阶梯 / 理论分上限 / 登录回跳 ─────────────────────────────────────
+
+async def test_daily_rank_ticket_tiers_and_idempotency(client):
+    from app.service import titles
+    # 周一：11 位用户依次打 1000..100 分，其中第 1 名有打卡积分（1000）
+    await checkin_entry(1, "2026-10-26", 1000)
+    for rank in range(1, 12):
+        await play(client, rank, 1100 - rank * 100)
+    client.clock.value = START + DAY  # 周二领取周一奖励
+    expected = {
+        1: ("ten", 2, 250),
+        2: ("ten", 1, 0),
+        3: ("ten", 1, 0),
+        4: ("single", 5, 0),
+        5: ("single", 5, 0),
+        6: ("single", 3, 0),
+        10: ("single", 3, 0),
+    }
+    for uid, (ttype, count, pts) in expected.items():
+        code, ov = await client.request("/api/rhythm", user=uid)
+        assert code == 200
+        nxt = ov["rewards"]["next"]
+        assert nxt["rank"] == uid and nxt["claimable"] is True
+        assert nxt["tickets"]["ticket_type"] == ttype and nxt["tickets"]["count"] == count
+        code, res = await client.request("/api/rhythm/rewards/claim", {"kind": "next", "period": "2026-10-26"}, user=uid)
+        assert code == 200, (uid, res)
+        assert res["credited"] == pts
+        assert res["tickets_granted"]["ticket_type"] == ttype and res["tickets_granted"]["count"] == count
+        tickets = await titles.user_tickets(str(uid))
+        assert tickets[ttype] == count
+        # 重复领取 409 且券数不翻倍
+        assert (await client.request("/api/rhythm/rewards/claim", {"kind": "next", "period": "2026-10-26"}, user=uid))[0] == 409
+        assert (await titles.user_tickets(str(uid)))[ttype] == count
+    # 第 11 名无券无积分
+    assert (await client.request("/api/rhythm/rewards/claim", {"kind": "next", "period": "2026-10-26"}, user=11))[0] == 409
+
+
+async def test_score_upper_bound_tightened(client):
+    # 12 秒理论最大得分率受限于 tap/hold 时间成本，伪造 3000 分必须被拒
+    client.clock.advance(15)
+    assert (await client.request("/api/rhythm/attempts", attempt_body(3000, passed=24, duration=12000), user=1))[0] == 400
+    # 12 秒 40 个音符（3.33/s）超过理论密度上限
+    client.clock.advance(15)
+    assert (await client.request("/api/rhythm/attempts", attempt_body(500, passed=40, duration=12000), user=1))[0] == 400
+
+
+async def test_oauth_sanitize_next_path():
+    from app.service.auth import sanitize_next_path
+    assert sanitize_next_path("/bet?sub=challenge") == "/bet?sub=challenge"
+    assert sanitize_next_path("/titles?tab=smelt") == "/titles?tab=smelt"
+    assert sanitize_next_path("/bet?evil=1&sub=challenge") == "/bet?sub=challenge"
+    assert sanitize_next_path("https://evil.example/steal") == "/"
+    assert sanitize_next_path("/unknown?sub=x") == "/"

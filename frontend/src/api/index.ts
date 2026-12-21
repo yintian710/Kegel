@@ -471,15 +471,20 @@ export type RhythmConfig = RhythmGameConfig & {
     rest_bp: number
     week_multiplier: number
     month_multiplier: number
+    rank_ticket_tiers?: Array<{ through: number; ticket_type: TicketType; count: number }>
   }
 }
+export interface RhythmTicketReward { ticket_type: TicketType; count: number; label: string }
 export interface RhythmBoardRow { rank: number; user_id: string; username: string; score: number; duration_ms: number; tier: number; passed_notes: number; day: string; earned: number }
 export interface RhythmBoardScope { period: string; ranked: boolean; rows: RhythmBoardRow[]; mine: RhythmBoardRow | null; total: number }
 export interface RhythmDayReward {
-  period: string; day: string; ranked: boolean; attempts: number; best_score: number; best_eligible: number
+  period: string; day: string; ranked: boolean; has_checkin?: boolean; attempts: number; best_score: number; best_eligible: number
   checkin_points: number; cap: number; amount: number; claimed: boolean; claimable: boolean; next_coef_bp: number
 }
-export interface RhythmPeriodReward { period: string; amount: number; claimed: boolean; claimable: boolean; champion: string | null; is_champion: boolean }
+export interface RhythmPeriodReward {
+  period: string; amount: number; claimed: boolean; claimable: boolean; champion: string | null; is_champion: boolean
+  rank?: number | null; tickets?: RhythmTicketReward | null; tickets_claimed?: boolean; tickets_claimable?: boolean
+}
 export interface RhythmRewards { day: RhythmDayReward; next: RhythmPeriodReward; week: RhythmPeriodReward; month: RhythmPeriodReward }
 export interface RhythmData {
   config: RhythmConfig
@@ -491,7 +496,7 @@ export interface RhythmAttemptInput { client_id: string; duration_ms: number; pa
 export interface RhythmAttempt { id: string; day: string; attempt_no: number; score: number; duration_ms: number; passed_notes: number; avg_score: number; tier: number; coef_bp: number; eligible_points: number }
 export interface RhythmAttemptData { attempt: RhythmAttempt; rewards: RhythmRewards }
 export type RhythmRewardKind = 'day' | 'next' | 'week' | 'month'
-export interface RhythmClaimData { kind: RhythmRewardKind; period: string; credited: number; balance: number; rewards: RhythmRewards }
+export interface RhythmClaimData { kind: RhythmRewardKind; period: string; credited: number; tickets_granted?: RhythmTicketReward | null; balance: number; rewards: RhythmRewards }
 export const rhythm = {
   overview: (config?: RequestConfig) => get<RhythmData>('/rhythm', config),
   submit: (input: RhythmAttemptInput, config?: RequestConfig) => post<RhythmAttemptData>('/rhythm/attempts', input, config),
@@ -519,9 +524,20 @@ export const admin = {
 // 与 http.ts 一致的 API 前缀；子路径部署（如测试环境 /box）用 VITE_API_BASE=/box/api 覆盖。
 export const API_BASE = (import.meta.env.VITE_API_BASE || '/api').replace(/\/$/, '')
 
-const LOGIN_PATHS: Record<string, true> = { '/': true, '/practice': true, '/shop': true, '/bet': true, '/titles': true, '/donate': true, '/admin': true }
+const LOGIN_PATHS: Record<string, true> = { '/': true, '/practice': true, '/shop': true, '/bet': true, '/titles': true, '/leaderboard': true, '/profile': true, '/donate': true, '/admin': true }
+const LOGIN_QUERY_KEYS: Record<string, Record<string, true>> = { '/bet': { sub: true }, '/titles': { tab: true } }
 export function loginUrl(next = '/'): string {
-  const safeNext = LOGIN_PATHS[next] ? next : '/'
+  const [path = '/', rawQuery = ''] = next.split('?', 2)
+  let safeNext = LOGIN_PATHS[path] ? path : '/'
+  if (rawQuery && LOGIN_QUERY_KEYS[safeNext]) {
+    const allowed = LOGIN_QUERY_KEYS[safeNext]
+    const out = new URLSearchParams()
+    for (const [k, v] of new URLSearchParams(rawQuery)) {
+      if (allowed[k] && /^[A-Za-z0-9_-]{1,32}$/.test(v)) out.set(k, v)
+    }
+    const qs = out.toString()
+    if (qs) safeNext = `${safeNext}?${qs}`
+  }
   return `${API_BASE}/auth/linuxdo/start?${new URLSearchParams({ next: safeNext })}`
 }
 export function logoutUrl(): string {

@@ -127,6 +127,20 @@ async def grant_checkin_tickets(user_id: str, rank: int, day: str, now: float) -
             await _ticket_apply(user_id, ttype, count, "checkin", f"checkin:{day}", now)
 
 
+async def rhythm_rank_tickets_claimed(user_id: str, period: str) -> bool:
+    """是否已领取某工作日的节奏挑战日榜抽卡券。"""
+    return bool(await fetch_one(
+        "SELECT 1 FROM title_ticket_ledger WHERE user_id=$1 AND reason='rhythm_rank' AND reference=$2 LIMIT 1",
+        user_id, f"rhythm_rank:{period}"))
+
+
+async def grant_rhythm_rank_tickets(user_id: str, period: str, ticket_type: str, count: int, now: float) -> bool:
+    """发放节奏挑战日榜名次抽卡券，reason='rhythm_rank', reference=rhythm_rank:{period} 严格幂等。"""
+    if ticket_type not in TICKET_COL or type(count) is not int or count <= 0:
+        return False
+    return await _ticket_apply(user_id, ticket_type, count, "rhythm_rank", f"rhythm_rank:{period}", now)
+
+
 # ── 抽卡：随机与保底 ──────────────────────────────────────────────────────────
 
 def _pick_weighted(rows: list[dict]) -> dict:
