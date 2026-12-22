@@ -79,7 +79,11 @@ def _training_payload(body: dict) -> dict:
         raise APIError("训练模式须为 manual、auto 或 rhythm", 400)
     if values["started_at"] >= values["ended_at"]:
         raise APIError("训练结束时间须晚于开始时间", 400)
-    if values["ended_at"] - values["started_at"] < values["repetitions"] * values["interval_seconds"] * 1000:
+    required_ms = values["repetitions"] * values["interval_seconds"] * 1000
+    # 节奏模式允许高均分最高 2 倍等效次数/时长加成（向下取整）。
+    if mode == "rhythm":
+        required_ms //= 2
+    if values["ended_at"] - values["started_at"] < required_ms:
         raise APIError("训练时长未达到次数与间隔要求", 400)
     return {"round_id": round_id, **values, "mode": mode}
 

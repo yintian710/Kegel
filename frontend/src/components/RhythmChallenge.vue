@@ -305,12 +305,10 @@ onMounted(async () => {
           今日尚未完成打卡：先回首页打卡后即可解锁今日奖励积分（以及作为冠军时的周/月/次日积分）。
         </p>
       </div>
-      <RhythmGame ref="game" :config="config" :show-figure="true" :disabled="submitting" />
+      <RhythmGame ref="game" :config="config" :show-figure="true" :disabled="submitting" :no-practice="true" @start="start" />
       <div class="rc-actions">
-        <button class="rc-btn rc-btn-primary" type="button" :disabled="playing || submitting" @click="start">
-          {{ submitting ? '提交中…' : playing ? '挑战中…' : '开始挑战' }}
-        </button>
         <button v-if="playing" class="rc-btn rc-btn-ghost" type="button" @click="giveUp">放弃 / 结束</button>
+        <span v-else-if="submitting" class="rc-guest">提交成绩中…</span>
         <button v-if="pending && !playing" class="rc-btn rc-btn-warn" type="button" :disabled="submitting" @click="retryPending">
           重试提交上次成绩（{{ pending.score }} 分）
         </button>

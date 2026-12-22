@@ -38,8 +38,8 @@ export const DEFAULT_RHYTHM_CONFIG: RhythmConfig = {
     ramp_start: 10,
     ramp_end: 120,
     lives: 3,
-    perfect_ms: 50,
-    zero_ms: 300,
+    perfect_ms: 25,
+    zero_ms: 260,
     tap_max_hold_ms: 250,
     hold_min: [1.0, 0.8],
     hold_max: [1.8, 2.6],
@@ -98,6 +98,12 @@ export interface RoundResult {
   passScore: number
 }
 
+export interface TrackResult {
+  avgScore: number
+  passedNotes: number
+  totalNotes: number
+}
+
 export interface ChallengeResult {
   score: number
   durationMs: number
@@ -117,9 +123,9 @@ export const HOLD_TEXTS = ['收紧', '稳住别抖', '核心提拉', '提住', '
 
 const TIER_SECONDS = 24
 const DIFFICULTY_SPAN = 120
-const HOLD_WINDOW = 0.35
+const HOLD_WINDOW = 0.28
 const HOLD_EDGE_TOLERANCE = 0.1
-const TAP_MATCH = 0.25
+const TAP_MATCH = 0.22
 const SAMPLE_STEP = 0.01
 
 const clamp = (x: number, a: number, b: number) => Math.min(b, Math.max(a, x))
@@ -136,13 +142,14 @@ export function threshold(t: number, cfg: RhythmConfig): number {
   return lerp(c.start_threshold, c.end_threshold, clamp((t - c.ramp_start) / span, 0, 1))
 }
 
-/** 0..100 accuracy of an edge that is dt seconds off. */
+/** 0..100 accuracy of an edge that is dt seconds off. High scores are stricter while low scores taper smoothly. */
 export function edgeScore(dt: number, cfg: RhythmConfig): number {
   const { perfect_ms: perfect, zero_ms: zero } = cfg.challenge
   const a = Math.abs(dt) * 1000
   if (a <= perfect) return 100
   if (a >= zero) return 0
-  return 100 * (1 - (a - perfect) / (zero - perfect))
+  const u = (a - perfect) / (zero - perfect)
+  return 100 * Math.pow(1 - u, 1.3)
 }
 
 function pressedAt(presses: Press[], x: number, tNow: number): boolean {
@@ -239,6 +246,47 @@ export function generateNotes(cursor: number, upTo: number, cfg: RhythmConfig, r
     }
   }
   return { notes, cursor }
+}
+
+/** Practice rhythm multiplier based on whole-track average score. */
+export function practiceScoreMultiplier(avgScore: number): number {
+  if (avgScore >= 99) return 2
+  if (avgScore >= 98) return 1.8
+  if (avgScore >= 90) return 1.5
+  if (avgScore >= 80) return 1
+  return 0
+}
+
+/**
+ * Generates one continuous practice rhythm chart for `repetitions` cycles,
+ * randomly sprinkling short tap notes inside safe release/rest gaps.
+ */
+export function buildPracticeChart(
+  repetitions: number,
+  intervalSeconds: number,
+  liftPercent: number,
+  liftLabel: string,
+  rng: () => number = Math.random,
+): { notes: Note[]; totalSeconds: number } {
+  const notes: Note[] = []
+  const holdDur = Math.max(0.8, Math.round(intervalSeconds * (liftPercent / 100) * 10) / 10)
+  const gapDur = Math.max(0.4, intervalSeconds - holdDur)
+  let cursor = 0
+  for (let i = 0; i < repetitions; i++) {
+    notes.push({ type: 'hold', t: cursor, d: holdDur, text: liftLabel || '收紧' })
+    const gapStart = cursor + holdDur
+    // 间隙足够长且非最后一组时，约 45% 概率随机插入 1–2 个短按
+    if (gapDur >= 1.3 && rng() < 0.45) {
+      const count = gapDur >= 2.2 && rng() < 0.45 ? 2 : 1
+      const step = count === 2 ? Math.min(0.55, gapDur * 0.28) : 0
+      const start = gapStart + (gapDur - step * (count - 1)) / 2
+      for (let j = 0; j < count; j++) {
+        notes.push({ type: 'tap', t: Math.round((start + j * step) * 100) / 100, text: '快点' })
+      }
+    }
+    cursor += intervalSeconds
+  }
+  return { notes, totalSeconds: cursor }
 }
 
 /**

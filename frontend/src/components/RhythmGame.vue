@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import PelvicMotion from './PelvicMotion.vue'
-import { ft } from '../composables/usePreferences'
+import { ft, preferences } from '../composables/usePreferences'
 import {
   TIER_NAMES,
   generateNotes,
@@ -22,6 +22,7 @@ import type {
   RhythmPhaseEvent,
   RoundPlan,
   RoundResult,
+  TrackResult,
 } from '../composables/rhythmScoring'
 
 const props = withDefaults(defineProps<{
@@ -29,12 +30,14 @@ const props = withDefaults(defineProps<{
   showFigure?: boolean
   compact?: boolean
   disabled?: boolean
-}>(), { showFigure: true, compact: false, disabled: false })
+  noPractice?: boolean
+}>(), { showFigure: true, compact: false, disabled: false, noPractice: false })
 
 const emit = defineEmits<{
   phase: [event: RhythmPhaseEvent]
   note: [event: RhythmNoteEvent]
   tier: [index: number]
+  start: []
 }>()
 
 const ROUND_LEAD = 0.8
@@ -48,7 +51,7 @@ const TIER_HINTS = ['热身阶段，先稳住节奏', '节奏开始加快，保�
 const BAD_COLOR = '#ef4444'
 const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)')
 
-type Mode = 'idle' | 'round' | 'challenge'
+type Mode = 'idle' | 'round' | 'track' | 'challenge'
 interface Job { reject: (e: Error) => void }
 interface Feedback { text: string; ok: boolean; born: number }
 interface LogEntry { id: number; ok: boolean; text: string }
@@ -100,6 +103,7 @@ let rafId = 0
 let lastFrame = 0
 let paletteAge = 0
 let round: { plan: RoundPlan; total: number; phaseIdx: number; resolve: (r: RoundResult) => void } | null = null
+let track: { total: number; sum: number; count: number; passed: number; phaseText: string; resolve: (r: TrackResult) => void } | null = null
 let challenge: { resolve: (r: ChallengeResult) => void } | null = null
 
 // ---------- canvas ----------
@@ -202,7 +206,7 @@ function drawNote(n: Note, t: number, lx: number, lw: number, lineY: number, spe
 function drawStrip(t: number, col: string, x: number, top: number, bot: number) {
   const c = ctx!
   const h = bot - top
-  const list = mode.value === 'round' ? stripNotes : mode.value === 'challenge' ? notes : []
+  const list = mode.value === 'round' || mode.value === 'track' ? stripNotes : mode.value === 'challenge' ? notes : []
   c.fillStyle = pal.sub
   roundRect(x, top, STRIP_W, h, STRIP_W / 2)
   c.fill()
@@ -323,8 +327,10 @@ function draw(t: number) {
   c.globalAlpha = 1
 
   if (idle) {
-    const dt = reducedMotion.matches ? 0.4 : (performance.now() / 1000) % 6 - 1.5
-    for (const n of DEMO_NOTES) drawNote(n, dt, lx, lw, lineY, speed, col, 0.28)
+    if (!props.noPractice) {
+      const dt = reducedMotion.matches ? 0.4 : (performance.now() / 1000) % 6 - 1.5
+      for (const n of DEMO_NOTES) drawNote(n, dt, lx, lw, lineY, speed, col, 0.28)
+    }
   } else {
     for (const n of notes) drawNote(n, t, lx, lw, lineY, speed, col, 1)
   }
@@ -386,6 +392,7 @@ function stampSec(ts: number): number {
 
 function press(ts: number) {
   if (props.disabled || paused.value || held.value) return
+  if (props.noPractice && mode.value === 'idle') return
   held.value = true
   if (mode.value !== 'idle') {
     curPress = { down: stampSec(ts) - T0, up: null }
@@ -428,6 +435,10 @@ function onVisibility() {
 function onPadDown(e: PointerEvent) {
   e.preventDefault()
   if (props.disabled) return
+  if (props.noPractice && mode.value === 'idle') {
+    emit('start')
+    return
+  }
   ;(e.currentTarget as HTMLElement).setPointerCapture(e.pointerId)
   press(e.timeStamp)
 }
@@ -454,6 +465,7 @@ function abortActive() {
   const job = active
   active = null
   round = null
+  track = null
   challenge = null
   mode.value = 'idle'
   expectHold.value = false
@@ -464,6 +476,7 @@ function abortActive() {
 function endPlay() {
   active = null
   round = null
+  track = null
   challenge = null
   mode.value = 'idle'
   expectHold.value = false
@@ -538,6 +551,63 @@ function stepRound(t: number) {
   emit('phase', { kind: 'idle', label: '', progress: 1 })
   showFlash(ok ? `${result} ✓` : `${result} ✗ 需要重试`, ok, 2200)
   done.resolve({ score: result, passed: ok, passScore: cfg.value.pass_score })
+}
+
+function playTrack(chartNotes: Note[], totalSeconds: number): Promise<TrackResult> {
+  return new Promise<TrackResult>((resolve, reject) => {
+    beginPlay('track', ROUND_LEAD)
+    window.clearTimeout(flashTimer)
+    flash.value = null
+    showHud.value = false
+    notes = chartNotes.map((n) => ({ ...n, done: false, result: undefined }))
+    stripNotes = notes.slice()
+    log.value = []
+    track = { total: totalSeconds, sum: 0, count: notes.length, passed: 0, phaseText: '', resolve }
+    active = { reject }
+  })
+}
+
+function stepTrack(t: number) {
+  const tr = track!
+  const c = cfg.value
+  let curLabel = ''
+  let holding = false
+  for (const n of notes) {
+    const end = n.t + (n.d ?? 0)
+    if (n.type === 'hold' && t >= n.t && t < end) {
+      holding = true
+      curLabel = n.text || '收紧'
+    } else if (n.type === 'tap' && Math.abs(t - n.t) <= 0.25) {
+      curLabel = n.text || '快点'
+    }
+    if (!n.done && t >= (n.type === 'hold' ? end + 0.3 : n.t + 0.25)) {
+      n.done = true
+      const r = n.type === 'hold' ? judgeHold(n, presses, t, c) : judgeTap(n, presses, t, c)
+      const ok = r.score >= c.pass_score
+      tr.sum += r.score
+      if (ok) tr.passed++
+      n.result = { ok, score: r.score }
+      feedbacks.push({ text: String(Math.round(r.score)), ok, born: t })
+      emit('note', { type: n.type, score: r.score, threshold: c.pass_score, ok, points: 0 })
+    }
+  }
+  expectHold.value = holding
+  if (curLabel !== tr.phaseText) {
+    tr.phaseText = curLabel
+    phaseText.value = curLabel ? ft(curLabel) : ''
+    emit('phase', {
+      kind: holding ? 'hold' : 'release',
+      label: curLabel ? ft(curLabel) : '',
+      progress: Math.min(1, Math.max(0, t / Math.max(1, tr.total))),
+    })
+  }
+  if (t < tr.total + 0.35) return
+  const avgScore = tr.count ? Math.round((tr.sum / tr.count) * 10) / 10 : 0
+  const done = tr
+  endPlay()
+  emit('phase', { kind: 'idle', label: '', progress: 1 })
+  showFlash(`均分 ${avgScore}`, avgScore >= 80, 2200)
+  done.resolve({ avgScore, passedNotes: done.passed, totalNotes: done.count })
 }
 
 // ---------- endless challenge ----------
@@ -709,6 +779,7 @@ function loop(ts: number) {
   if (mode.value !== 'idle' && !paused.value) {
     const t = gameTime()
     if (mode.value === 'round' && round) stepRound(t)
+    else if (mode.value === 'track' && track) stepTrack(t)
     else if (mode.value === 'challenge' && challenge) stepChallenge(t)
   }
   draw(mode.value === 'idle' ? finalTime : gameTime())
@@ -745,29 +816,53 @@ watch(() => props.disabled, (v) => { if (v) releaseNow() })
 
 // ---------- template helpers ----------
 const phaseLabel = computed(() => {
-  if (mode.value === 'round' && phaseText.value) return phaseText.value
+  if ((mode.value === 'round' || mode.value === 'track') && phaseText.value) return phaseText.value
   return held.value ? ft('收紧') : '放松'
 })
 const hintText = computed(() => {
-  if (mode.value === 'round') return '跟着音符收紧、放松，起止尽量踩准节拍'
+  if (mode.value === 'round' || mode.value === 'track') return '跟着音符收紧、放松，中途留意短按提示'
   if (mode.value === 'challenge') return TIER_HINTS[tier.value]
+  if (props.noPractice) return '点击下方「开始挑战」直接开局'
   return '按住空格 / 点击下方按钮练习手感'
 })
 const padActive = computed(() => held.value || expectHold.value)
 const padLabel = computed(() => {
-  if (mode.value === 'idle') return held.value ? ft('收紧提拉') : '按住练习'
+  if (mode.value === 'idle') {
+    if (props.noPractice) return '开始挑战'
+    return held.value ? ft('收紧提拉') : '按住练习'
+  }
   return padActive.value ? ft('收紧提拉') : '放松'
 })
+const simpleCircleScale = computed(() => 0.56 + 0.44 * figProgress.value)
 const elapsedText = computed(() => `${hudTime.value.toFixed(1)}s`)
 
-defineExpose({ playRound, startChallenge, pause, resume, cancel, giveUp })
+defineExpose({ playRound, playTrack, startChallenge, pause, resume, cancel, giveUp })
 </script>
 
 <template>
   <div class="rg" :class="{ 'rg-compact': compact, 'rg-disabled': disabled }" :style="{ '--rg-col': tierColor }">
     <section v-if="showFigure" class="rg-card rg-figure" aria-label="动作示意">
       <div class="rg-fig-svg" :style="{ color: tierColor }">
-        <PelvicMotion :progress="figProgress" :lift-end="45" :relax-end="85" />
+        <PelvicMotion v-if="!preferences.hideTigang" :progress="figProgress" :lift-end="45" :relax-end="85" />
+        <svg v-else class="rg-simple-fig" viewBox="0 0 120 120" aria-hidden="true">
+          <circle cx="60" cy="60" r="46" fill="none" stroke="currentColor" stroke-width="2" opacity="0.2" />
+          <circle
+            cx="60"
+            cy="60"
+            r="36"
+            fill="currentColor"
+            :opacity="held ? 0.24 : 0.1"
+            :style="{ transform: `scale(${simpleCircleScale})`, transformOrigin: '60px 60px' }"
+          />
+          <circle
+            cx="60"
+            cy="60"
+            r="18"
+            fill="currentColor"
+            :opacity="held ? 0.85 : 0.45"
+            :style="{ transform: `scale(${0.8 + (1 - figProgress) * 0.55})`, transformOrigin: '60px 60px' }"
+          />
+        </svg>
       </div>
       <div class="rg-fig-text">
         <div class="rg-phase" :class="{ on: held }">{{ phaseLabel }}</div>
@@ -848,6 +943,12 @@ defineExpose({ playRound, startChallenge, pause, resume, cancel, giveUp })
 .rg-fig-svg {
   width: 100%;
   transition: color 0.4s;
+}
+.rg-simple-fig {
+  display: block;
+  width: 120px;
+  height: 120px;
+  margin: 0 auto;
 }
 
 .rg-fig-svg :deep(.pelvis) {

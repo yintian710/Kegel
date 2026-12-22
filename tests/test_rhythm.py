@@ -75,7 +75,7 @@ async def test_admin_can_tune_config_with_secondary_password(client):
 @pytest.mark.parametrize("mutate", [
     lambda c: c["challenge"].update(end_threshold=70),                       # 终点门槛低于起点
     lambda c: c["challenge"].update(ramp_end=5),                             # 升门槛区间倒置
-    lambda c: c["challenge"].update(zero_ms=40),                             # 零分误差不大于满分误差
+    lambda c: c["challenge"].update(zero_ms=20),                             # 零分误差不大于满分误差
     lambda c: c["challenge"].update(lives=0),
     lambda c: c["challenge"].update(hold_min=[1.0]),
     lambda c: c["challenge"].update(bogus=1),
@@ -328,6 +328,11 @@ async def test_practice_accepts_rhythm_mode_records(client):
     assert (await client.request("/api/practice/records", {**body, "round_id": "rhythm-round-0000002", "mode": "bogus"}, user=1))[0] == 400
     row = await fetch_one("SELECT mode FROM training_records WHERE user_id='1'")
     assert row["mode"] == "rhythm"
+    # 节奏模式允许最高 2 倍等效次数/时长（如 16s 墙钟时间计 2 倍 = 4 次 × 4s = 16s 或 8s 墙钟计 4×4=16s）
+    ended2 = int(client.clock.value * 1000) - 20000
+    body2 = {"round_id": "rhythm-round-0000003", "started_at": ended2 - 8000, "ended_at": ended2,
+             "repetitions": 4, "interval_seconds": 4, "mode": "rhythm"}
+    assert (await client.request("/api/practice/records", body2, user=1))[0] == 200
 
 
 # ── 日榜抽卡券阶梯 / 理论分上限 / 登录回跳 ─────────────────────────────────────

@@ -16,8 +16,8 @@ import ScrollTable from '../components/ScrollTable.vue'
 import ActionGuide from '../components/ActionGuide.vue'
 import PelvicMotion from '../components/PelvicMotion.vue'
 import RhythmGame from '../components/RhythmGame.vue'
-import { DEFAULT_RHYTHM_CONFIG, normalizeRhythmConfig } from '../composables/rhythmScoring'
-import type { RhythmConfig, RhythmPhaseEvent, RoundPlan, RoundResult } from '../composables/rhythmScoring'
+import { DEFAULT_RHYTHM_CONFIG, buildPracticeChart, normalizeRhythmConfig, practiceScoreMultiplier } from '../composables/rhythmScoring'
+import type { RhythmConfig, RhythmPhaseEvent, RoundResult, TrackResult } from '../composables/rhythmScoring'
 import { ft, preferences, playFeedbackSound, triggerHaptic } from '../composables/usePreferences'
 
 useBodyAttributes({
@@ -70,7 +70,7 @@ const rhythmIndex = ref(0)
 const rhythmTotal = ref(0)
 const rhythmScores = ref<RoundResult[]>([])
 const rhythmPhaseText = ref('')
-const rhythmDone = ref<{ passed: number; total: number; roundId: string | null; uploaded: boolean; error: string; aborted: boolean } | null>(null)
+const rhythmDone = ref<{ passed: number; total: number; avgScore: number; multiplier: number; countedReps: number; interval: number; roundId: string | null; uploaded: boolean; error: string; aborted: boolean } | null>(null)
 let rhythmAbort = false
 let rhythmGone = false
 
@@ -78,10 +78,10 @@ const rhythmPassScore = computed(() => rhythmConfig.value.pass_score)
 const rhythmDots = computed(() => Array.from({ length: rhythmRunning.value ? rhythmTotal.value : settings.value.repetitions }, (_, i) => rhythmScores.value[i] ?? null))
 const rhythmStatus = computed(() => {
   if (rhythmRunning.value) {
-    if (rhythmPaused.value) return `第 ${rhythmIndex.value + 1} / ${rhythmTotal.value} 轮 · 已暂停`
-    return `第 ${rhythmIndex.value + 1} / ${rhythmTotal.value} 轮${rhythmPhaseText.value ? ` · ${rhythmPhaseText.value}` : ''}`
+    if (rhythmPaused.value) return `连续节奏训练 · 已暂停`
+    return `连续节奏训练${rhythmPhaseText.value ? ` · ${rhythmPhaseText.value}` : ''}`
   }
-  return `${settings.value.repetitions} 轮 · 每轮 ${settings.value.intervalSeconds} 秒 · ${rhythmPassScore.value} 分达标`
+  return `${settings.value.repetitions} 组 · 每组 ${settings.value.intervalSeconds} 秒 · 整条连练（均分 80/90/98/99 → 1/1.5/1.8/2 倍）`
 })
 const rhythmPassedCount = computed(() => rhythmScores.value.filter(r => r.passed).length)
 const isRhythmMode = computed(() => settings.value.mode === 'rhythm')
@@ -582,6 +582,7 @@ async function startRhythm(): Promise<void> {
   if (!plan) return
   const total = Math.min(RHYTHM_LIMITS.maxRepetitions, settings.value.repetitions)
   const interval = Math.min(RHYTHM_LIMITS.maxSeconds, settings.value.intervalSeconds)
+  const chart = buildPracticeChart(total, interval, settings.value.liftPercent, settings.value.liftLabel)
   rhythmAbort = false
   rhythmDone.value = null
   rhythmScores.value = []
@@ -593,39 +594,40 @@ async function startRhythm(): Promise<void> {
   playFeedbackSound('step')
   triggerHaptic(30)
   const startedAt = Date.now()
+  let trackResult: TrackResult | null = null
   try {
-    for (let i = 0; i < total && !rhythmAbort; i++) {
-      rhythmIndex.value = i
-      const game = rhythmGame.value
-      if (!game) break
-      try {
-        const play = game.playRound as (plan: RoundPlan, upcoming?: RoundPlan[]) => Promise<RoundResult>
-        rhythmScores.value = [...rhythmScores.value, await play(plan, Array.from({ length: total - i - 1 }, () => plan))]
-      } catch (error) {
-        if (isCancelled(error)) break
-        throw error
-      }
-      if (rhythmGone) return
-      if (i < total - 1) {
-        await sleep(1200)
-        while (rhythmPaused.value && !rhythmAbort && !rhythmGone) await sleep(200)
-      }
+    const game = rhythmGame.value
+    if (game) {
+      const play = game.playTrack as (notes: typeof chart.notes, totalSeconds: number) => Promise<TrackResult>
+      trackResult = await play(chart.notes, chart.totalSeconds)
     }
   } catch (error) {
-    notify(errorMessage(error))
+    if (!isCancelled(error)) notify(errorMessage(error))
   }
   if (rhythmGone) return
   rhythmRunning.value = false
   rhythmPaused.value = false
   rhythmPhaseText.value = ''
-  const passed = rhythmPassedCount.value
-  const played = rhythmScores.value.length
-  const done = { passed, total: played, roundId: null as string | null, uploaded: false, error: '', aborted: rhythmAbort }
-  if (passed > 0) {
+  const avgScore = trackResult?.avgScore ?? 0
+  const multiplier = rhythmAbort || !trackResult ? 0 : practiceScoreMultiplier(avgScore)
+  const countedReps = multiplier > 0 ? Math.min(20, Math.floor(total * multiplier)) : 0
+  const done = {
+    passed: trackResult?.passedNotes ?? 0,
+    total: trackResult?.totalNotes ?? chart.notes.length,
+    avgScore,
+    multiplier,
+    countedReps,
+    interval,
+    roundId: null as string | null,
+    uploaded: false,
+    error: '',
+    aborted: rhythmAbort,
+  }
+  if (countedReps > 0) {
     playFeedbackSound('complete')
     triggerHaptic([30, 60, 40])
     done.roundId = localPractice.addRhythmRecord(
-      { started_at: startedAt, ended_at: Date.now(), repetitions: passed, interval_seconds: interval },
+      { started_at: startedAt, ended_at: Date.now(), repetitions: countedReps, interval_seconds: interval },
       training.value?.user?.id,
     )
   }
@@ -802,9 +804,9 @@ onBeforeUnmount(() => {
           </p>
 
           <div v-if="rhythmDone" class="rhythm-result">
-            <template v-if="rhythmDone.passed > 0">
+            <template v-if="rhythmDone.countedReps > 0">
               <strong>{{ rhythmDone.aborted ? '已提前结束' : '节奏训练完成' }}</strong>
-              <span>{{ rhythmDone.total }} 轮中 {{ rhythmDone.passed }} 轮达标（≥ {{ rhythmPassScore }} 分），计 {{ rhythmDone.passed }} 次。</span>
+              <span>均分 {{ rhythmDone.avgScore }}（通过 {{ rhythmDone.passed }} / {{ rhythmDone.total }} 个音符）· 倍率 ×{{ rhythmDone.multiplier }} · 计入 {{ rhythmDone.countedReps }} 次（{{ rhythmDone.countedReps * rhythmDone.interval }} 秒）。</span>
               <span class="status-pill-badge" :class="{ ok: rhythmDone.uploaded }">
                 ● {{ rhythmDone.uploaded ? '训练记录已上传' : rhythmDone.error ? '上传未成功' : syncing ? '正在上传…' : '等待上传' }}
               </span>
@@ -814,8 +816,8 @@ onBeforeUnmount(() => {
               </button>
             </template>
             <template v-else>
-              <strong>{{ rhythmDone.total ? '本次没有达标的轮次' : '本次已放弃' }}</strong>
-              <span>{{ rhythmDone.total ? `需要至少 ${rhythmPassScore} 分才算一轮，不会上传记录。别灰心，再试一次吧。` : '未完成任何一轮，不上传记录。' }}</span>
+              <strong>{{ rhythmDone.aborted ? '本次已放弃' : '本次未达标' }}</strong>
+              <span>{{ rhythmDone.aborted ? '未完成整条轨道，不上传记录。' : `均分 ${rhythmDone.avgScore}，需要至少 80 分才计入（80=1倍，90=1.5倍，98=1.8倍，99=2倍，向下取整）。` }}</span>
             </template>
           </div>
 

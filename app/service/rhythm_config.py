@@ -10,7 +10,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "pass_score": 80,
     "challenge": {
         "start_threshold": 80, "end_threshold": 95, "ramp_start": 10, "ramp_end": 120,
-        "lives": 3, "perfect_ms": 50, "zero_ms": 300, "tap_max_hold_ms": 250,
+        "lives": 3, "perfect_ms": 25, "zero_ms": 260, "tap_max_hold_ms": 250,
         "hold_min": [1.0, 0.8], "hold_max": [1.8, 2.6], "gap": [1.4, 0.95],
         "tap_burst_min": 2, "tap_burst_max": 4, "tap_spacing": [0.5, 0.34], "tap_prob": [0.3, 0.55],
         "base_tap": 10, "base_hold": 10, "base_hold_per_sec": 8,
