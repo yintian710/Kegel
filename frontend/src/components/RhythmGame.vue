@@ -573,7 +573,9 @@ function stepTrack(t: number) {
   const c = cfg.value
   let curLabel = ''
   let holding = false
-  for (const n of notes) {
+  const lastIdx = notes.length - 1
+  for (let i = 0; i < notes.length; i++) {
+    const n = notes[i]!
     const end = n.t + (n.d ?? 0)
     if (n.type === 'hold' && t >= n.t && t < end) {
       holding = true
@@ -581,7 +583,9 @@ function stepTrack(t: number) {
     } else if (n.type === 'tap' && Math.abs(t - n.t) <= 0.25) {
       curLabel = n.text || '快点'
     }
-    if (!n.done && t >= (n.type === 'hold' ? end + 0.3 : n.t + 0.25)) {
+    const isLastReleased = i === lastIdx && n.type === 'hold' && !held.value && t >= end - 0.15 && presses.some((p) => p.up !== null && p.up >= end - 0.28)
+    const settleAt = isLastReleased ? t : (n.type === 'hold' ? end + 0.3 : n.t + 0.25)
+    if (!n.done && t >= settleAt) {
       n.done = true
       const r = n.type === 'hold' ? judgeHold(n, presses, t, c) : judgeTap(n, presses, t, c)
       const ok = r.score >= c.pass_score
@@ -602,7 +606,7 @@ function stepTrack(t: number) {
       progress: Math.min(1, Math.max(0, t / Math.max(1, tr.total))),
     })
   }
-  if (t < tr.total + 0.35) return
+  if (!notes.every((n) => n.done)) return
   const avgScore = tr.count ? Math.round((tr.sum / tr.count) * 10) / 10 : 0
   const done = tr
   endPlay()

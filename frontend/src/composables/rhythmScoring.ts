@@ -274,9 +274,9 @@ export function buildPracticeChart(
   const restDur = Math.max(0.4, intervalSeconds - holdDur)
   let cursor = 0
   for (let i = 0; i < repetitions; i++) {
-    // 完整保留每一轮长按训练（收紧 + 原有放松/休息）
+    // 完整保留每一轮长按训练（收紧 + 原有放松/休息）；最后一组结束不再附加空白休息等待
     notes.push({ type: 'hold', t: Math.round(cursor * 100) / 100, d: holdDur, text: liftLabel || '收紧' })
-    cursor += holdDur + restDur
+    cursor += i < repetitions - 1 ? holdDur + restDur : holdDur
     // 仅在两次长按训练之间，随机插入一段独立的短按小节（前后各留缓冲，不占用休息时间）
     if (i < repetitions - 1 && rng() < 0.5) {
       const count = rng() < 0.45 ? 2 : 1
