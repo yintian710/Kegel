@@ -147,6 +147,17 @@ async function load(): Promise<void> {
   }
 }
 
+const entryCost = computed(() => {
+  const rw = (config.value as { reward?: { entry_cost?: number } }).reward
+  return rewards.value?.day.entry_cost ?? rw?.entry_cost ?? 50
+})
+
+function newClientId(): string {
+  const bytes = new Uint8Array(12)
+  crypto.getRandomValues(bytes)
+  return `rhythm-${Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('')}`
+}
+
 async function start(): Promise<void> {
   if (playing.value || submitting.value) return
   if (!(await identity.requireLogin('/bet?sub=challenge'))) return
@@ -154,11 +165,22 @@ async function start(): Promise<void> {
     notify('请先登录后再挑战', true)
     return
   }
+  const clientId = newClientId()
+  if (entryCost.value > 0) {
+    try {
+      const started = await rhythmApi.start(clientId)
+      identity.setBalance(started.balance)
+      notify(`已消耗 ${started.entry_cost} 积分开始挑战`)
+    } catch (error) {
+      notify(messageOf(error), true)
+      return
+    }
+  }
   result.value = null
   playing.value = true
   let res
   try {
-    res = await game.value!.startChallenge()
+    res = await game.value!.startChallenge(clientId)
   } catch {
     return // cancelled / unmounted
   } finally {
@@ -181,6 +203,7 @@ async function submitPayload(payload: RhythmAttemptInput): Promise<void> {
     const out = await rhythmApi.submit(payload)
     savePending(null)
     result.value = { attempt: out.attempt, duration_ms: payload.duration_ms }
+    if (out.balance !== undefined) identity.setBalance(out.balance)
     if (data.value) data.value.rewards = out.rewards
     await load()
   } catch (error) {
@@ -274,12 +297,13 @@ onMounted(async () => {
     <section v-show="viewKey === 'play'" class="rc-section">
       <h2 class="rc-title">🥁 节奏挑战</h2>
       <p class="rc-rules">
-        按住空格（触屏按住大按钮）跟<strong>长条</strong>收紧、<strong>短块</strong>快点。共 {{ ch.lives }} 条命，通过线随时间从 {{ ch.start_threshold }} 升至 {{ ch.end_threshold }} 分。
+        每次挑战消耗 <strong>{{ entryCost }} 积分</strong>（得分 1:1 计入奖励分）。按住空格或大按钮跟<strong>长条</strong>收紧、<strong>短块</strong>快点。共 {{ ch.lives }} 条命，通过线随时间从 {{ ch.start_threshold }} 升至 {{ ch.end_threshold }} 分。
         <button class="rc-link" type="button" @click="showRules = !showRules">{{ showRules ? '收起规则' : '规则与奖励说明' }}</button>
       </p>
       <div v-if="showRules" class="rc-rules-box">
+        <p>每次挑战开局扣取 {{ entryCost }} 积分，取消了次数倍率，最高分直接按 1:1 计入奖励分。</p>
         <p>休息日（周末/节假日）也能挑战并领取每日奖励，但不参与排名。</p>
-        <p>每日奖励 = 当天各局（得分 × 次数系数）最高值，封顶为当日打卡积分的 25%（须完成当日打卡才能解锁）。</p>
+        <p>每日奖励 = 当天最高得分，封顶为当日打卡积分的 25%（须完成当日打卡才能解锁）。</p>
         <div v-if="rankTicketLines.length">
           <strong>工作日日榜抽卡券（次日领取）：</strong>
           <span v-for="(line, i) in rankTicketLines" :key="line">{{ i ? ' · ' : '' }}{{ line }}</span>
@@ -292,7 +316,7 @@ onMounted(async () => {
           <div><small>最高计入分</small><b>{{ rewards.day.best_eligible }}</b></div>
           <div><small>今日打卡积分</small><b>{{ rewards.day.checkin_points }}</b></div>
           <div><small>上限（打卡 25%）</small><b>{{ rewards.day.cap }}</b></div>
-          <div><small>下一次系数</small><b>{{ coefText(rewards.day.next_coef_bp) }}</b></div>
+          <div><small>每次消耗</small><b>{{ entryCost }} 分</b></div>
         </div>
         <div v-if="rewards.day.cap > 0" class="rc-progress-wrap">
           <div class="rc-progress-head">
@@ -305,7 +329,7 @@ onMounted(async () => {
           今日尚未完成打卡：先回首页打卡后即可解锁今日奖励积分（以及作为冠军时的周/月/次日积分）。
         </p>
       </div>
-      <RhythmGame ref="game" :config="config" :show-figure="true" :disabled="submitting" :no-practice="true" @start="start" />
+      <RhythmGame ref="game" :config="config" :show-figure="true" :disabled="submitting" :no-practice="true" :start-label="entryCost > 0 ? `开始挑战（-${entryCost} 积分）` : '开始挑战'" @start="start" />
       <div class="rc-actions">
         <button v-if="playing" class="rc-btn rc-btn-ghost" type="button" @click="giveUp">放弃 / 结束</button>
         <span v-else-if="submitting" class="rc-guest">提交成绩中…</span>
@@ -325,7 +349,6 @@ onMounted(async () => {
           <div><small>用时</small><b>{{ durationText(result.duration_ms) }}</b></div>
           <div><small>段位</small><b>{{ tierName(result.attempt.tier) }}</b></div>
           <div><small>今日第几次</small><b>{{ result.attempt.attempt_no }}</b></div>
-          <div><small>次数系数</small><b>{{ coefText(result.attempt.coef_bp) }}</b></div>
           <div><small>计入奖励分</small><b>{{ result.attempt.eligible_points }}</b></div>
         </div>
       </div>
@@ -348,13 +371,8 @@ onMounted(async () => {
           >{{ claiming === 'day' ? '领取中…' : '领取' }}</button>
         </div>
         <p class="rc-tip">
-          奖励 = 取（得分 × 次数系数）的最高值，且不超过今日打卡积分的 25%。{{ rewards.day.ranked ? '' : '今天是休息日：可以挑战并领取每日奖励，但不参与排名。' }}
+          奖励 = 当日最高得分，且不超过今日打卡积分的 25%。{{ rewards.day.ranked ? '' : '今天是休息日：可以挑战并领取每日奖励，但不参与排名。' }}
         </p>
-        <button class="rc-link" type="button" @click="showCoef = !showCoef">{{ showCoef ? '收起' : '查看' }}次数系数说明</button>
-        <ul v-if="showCoef" class="rc-coef">
-          <li v-for="line in coefLines" :key="line">{{ line }}</li>
-          <li>次数越多系数越低，尽量用前几次打出好成绩。</li>
-        </ul>
       </div>
 
       <div v-for="p in periodRows" :key="p.kind" class="rc-claim-row">

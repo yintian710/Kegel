@@ -105,7 +105,7 @@ let lastFrame = 0
 let paletteAge = 0
 let round: { plan: RoundPlan; total: number; phaseIdx: number; resolve: (r: RoundResult) => void } | null = null
 let track: { total: number; sum: number; count: number; passed: number; phaseText: string; resolve: (r: TrackResult) => void } | null = null
-let challenge: { resolve: (r: ChallengeResult) => void } | null = null
+let challenge: { resolve: (r: ChallengeResult) => void; clientId?: string } | null = null
 
 // ---------- canvas ----------
 interface Palette { primary: string; muted: string; dim: string; card: string; sub: string; border: string; text: string; font: string }
@@ -612,7 +612,7 @@ function stepTrack(t: number) {
 }
 
 // ---------- endless challenge ----------
-function startChallenge(): Promise<ChallengeResult> {
+function startChallenge(clientId?: string): Promise<ChallengeResult> {
   return new Promise<ChallengeResult>((resolve, reject) => {
     beginPlay('challenge', CHALLENGE_LEAD)
     const c = cfg.value
@@ -637,7 +637,7 @@ function startChallenge(): Promise<ChallengeResult> {
     hudTime.value = 0
     showHud.value = true
     extendChart(STRIP_SPAN)
-    challenge = { resolve }
+    challenge = { resolve, clientId }
     active = { reject }
   })
 }
@@ -685,7 +685,7 @@ function finishChallenge(t: number) {
     passedNotes: passed,
     avgScore: passed ? Math.round((sumScore / passed) * 10) / 10 : 0,
     tier: tierIndex(tNow),
-    clientId: newClientId(),
+    clientId: job.clientId || newClientId(),
   }
   hudScore.value = score
   hudLives.value = Math.max(0, lives)

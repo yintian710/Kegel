@@ -34,11 +34,8 @@ async def get_config() -> dict[str, Any]:
 
 
 def attempt_coefficient(reward: dict, attempt_no: int) -> int:
-    """第 attempt_no 局的奖励系数（万分比）。"""
-    for tier in reward["attempt_tiers"]:
-        if attempt_no <= tier["through"]:
-            return tier["bp"]
-    return reward["rest_bp"]
+    """已取消挑战倍率，固定按 1.0（10000 bp）计入。"""
+    return 10000
 
 
 _TICKET_LABELS = {"single": "单抽券", "ten": "十连券", "hundred": "百连券"}
@@ -116,6 +113,25 @@ def attempt_view(row: dict) -> dict:
             "tier": row["tier"], "coef_bp": row["coef_bp"], "eligible_points": row["eligible_points"]}
 
 
+async def start_attempt(user: dict, body: dict) -> dict:
+    """开局扣取挑战门票积分（默认 50 积分/次，按 client_id 幂等）。"""
+    client_id = body.get("client_id")
+    if not isinstance(client_id, str) or not 16 <= len(client_id) <= 128 \
+            or not all(ch.isalnum() or ch in "-_" for ch in client_id):
+        raise APIError("挑战编号格式错误", 400)
+    cfg = await get_config()
+    cost = int(cfg["reward"].get("entry_cost", 50))
+    now = timeutil.now()
+    today = timeutil.day_key(now)
+    async with write_txn():
+        await review.check_review(user["id"], today)
+        if cost > 0:
+            balance = await credits.spend_points(user, cost, "rhythm_entry", f"entry:{client_id}", now)
+        else:
+            balance = await credits.balance_of(user["id"])
+    return {"client_id": client_id, "entry_cost": cost, "balance": balance}
+
+
 async def submit_attempt(user: dict, body: dict) -> dict:
     cfg = await get_config()
     payload = _attempt_payload(body, cfg)
@@ -136,14 +152,18 @@ async def submit_attempt(user: dict, body: dict) -> dict:
         used = (await fetch_one("SELECT COUNT(*) AS n FROM rhythm_attempts WHERE user_id=$1 AND day=$2",
                                 user["id"], today))["n"]
         attempt_no = used + 1
-        coef = attempt_coefficient(cfg["reward"], attempt_no)
+        cost = int(cfg["reward"].get("entry_cost", 50))
+        if cost > 0:
+            await credits.spend_points(user, cost, "rhythm_entry", f"entry:{payload['client_id']}", now)
+        coef = 10000
         row = await RhythmAttempt.create(
             user_id=user["id"], username=user["username"], day=today, client_id=payload["client_id"],
             attempt_no=attempt_no, score=payload["score"], duration_ms=payload["duration_ms"],
             passed_notes=payload["passed_notes"], avg_score=payload["avg_score"], tier=payload["tier"],
-            coef_bp=coef, eligible_points=payload["score"] * coef // 10000, created_at=now)
+            coef_bp=coef, eligible_points=payload["score"], created_at=now)
         saved = await fetch_one("SELECT * FROM rhythm_attempts WHERE id=$1", row.id)
-    return {"attempt": attempt_view(saved), "rewards": await rewards_view(user, today=today, cfg=cfg)}
+        balance = await credits.balance_of(user["id"])
+    return {"attempt": attempt_view(saved), "balance": balance, "rewards": await rewards_view(user, today=today, cfg=cfg)}
 
 
 # ── 榜单（只算工作日） ────────────────────────────────────────────────────────
@@ -281,7 +301,8 @@ async def rewards_view(user: dict, *, today: str | None = None, cfg: dict | None
         "day": {**daily, "period": day_period, "claimed": claimed, "ranked": await workdays.is_workday(today_date),
                 "has_checkin": daily["checkin_points"] > 0,
                 "claimable": daily["amount"] > 0 and not claimed,
-                "next_coef_bp": attempt_coefficient(cfg["reward"], daily["attempts"] + 1)},
+                "entry_cost": int(cfg["reward"].get("entry_cost", 50)),
+                "next_coef_bp": 10000},
     }
     for kind in ("next", "week", "month"):
         period, days = targets[kind]

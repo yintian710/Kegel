@@ -14,6 +14,12 @@ async def overview(request: Request):
     return good(await rhythm.overview(current_user(request)))
 
 
+@router.post("/start")
+async def start_attempt(request: Request):
+    body = await json_body(request)
+    return good(await rhythm.start_attempt(auth.require_user(current_user(request)), body))
+
+
 @router.post("/attempts")
 async def submit_attempt(request: Request):
     body = await json_body(request)

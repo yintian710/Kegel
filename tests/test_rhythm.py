@@ -36,7 +36,11 @@ def attempt_body(score, *, passed=24, duration=12000, tier=0, client_id=None, av
 
 async def play(client, user, score, **kwargs):
     client.clock.advance(15)
-    code, result = await client.request("/api/rhythm/attempts", attempt_body(score, **kwargs), user=user)
+    body = attempt_body(score, **kwargs)
+    await execute("INSERT INTO points_wallets(user_id,username,balance) VALUES ($1,$2,1000) "
+                  "ON CONFLICT(user_id) DO UPDATE SET balance=GREATEST(points_wallets.balance, 1000)",
+                  str(user), f"user{user}")
+    code, result = await client.request("/api/rhythm/attempts", body, user=user)
     assert code == 200, result
     return result
 
@@ -106,6 +110,8 @@ async def test_attempt_validation_and_idempotency(client):
     for body in cases:
         client.clock.advance(15)
         assert (await client.request("/api/rhythm/attempts", body, user=1))[0] == 400, body
+    await execute("INSERT INTO points_wallets(user_id,username,balance) VALUES ('1','user1',1000) "
+                  "ON CONFLICT(user_id) DO UPDATE SET balance=1000")
     body = attempt_body(100, client_id="idempotent-attempt-01")
     client.clock.advance(15)
     code, first = await client.request("/api/rhythm/attempts", body, user=1)
@@ -117,6 +123,8 @@ async def test_attempt_validation_and_idempotency(client):
 
 
 async def test_attempts_cannot_overlap_in_time(client):
+    await execute("INSERT INTO points_wallets(user_id,username,balance) VALUES ('1','user1',1000) "
+                  "ON CONFLICT(user_id) DO UPDATE SET balance=1000")
     code, _ = await client.request("/api/rhythm/attempts", attempt_body(10, duration=60000, passed=100), user=1)
     assert code == 200
     client.clock.advance(5)  # 上一局 60 秒，5 秒后又提交一局 60 秒 -> 不可能
@@ -125,17 +133,26 @@ async def test_attempts_cannot_overlap_in_time(client):
 
 
 async def test_attempt_coefficient_by_attempt_number(client):
+    # 已取消挑战倍率：所有局数 coef_bp 恒为 10000，eligible_points == score
     coefs = []
-    for _ in range(25):
+    for _ in range(10):
         result = await play(client, 1, 100)
         coefs.append(result["attempt"]["coef_bp"])
-    assert coefs == [10000] * 5 + [9000] * 5 + [8000] * 10 + [5000] * 5
-    # 榜单分数是原始分，不受系数影响
-    assert {row["score"] for row in await fetch("SELECT score FROM rhythm_attempts WHERE user_id='1'")} == {100}
-    # 第 6 局起 100 分只折算 90 / 80 / 50
+    assert coefs == [10000] * 10
     eligible = [row["eligible_points"] for row in await fetch(
         "SELECT eligible_points FROM rhythm_attempts WHERE user_id='1' ORDER BY attempt_no")]
-    assert eligible == [100] * 5 + [90] * 5 + [80] * 10 + [50] * 5
+    assert eligible == [100] * 10
+
+    # 每次挑战扣 50 积分：余额不足 409；开局 start 扣 50 后同 client_id 提交不重复扣费
+    await execute("INSERT INTO points_wallets(user_id,username,balance) VALUES ('99','user99',40) "
+                  "ON CONFLICT(user_id) DO UPDATE SET balance=40")
+    assert (await client.request("/api/rhythm/start", {"client_id": "entry-cost-test-0001"}, user=99))[0] == 409
+    await execute("UPDATE points_wallets SET balance=120 WHERE user_id='99'")
+    code, st = await client.request("/api/rhythm/start", {"client_id": "entry-cost-test-0002"}, user=99)
+    assert code == 200 and st["entry_cost"] == 50 and st["balance"] == 70
+    client.clock.advance(15)
+    code, sub = await client.request("/api/rhythm/attempts", attempt_body(120, client_id="entry-cost-test-0002"), user=99)
+    assert code == 200 and sub["balance"] == 70 and sub["attempt"]["eligible_points"] == 120
 
 
 # ── 当日奖励 ──────────────────────────────────────────────────────────────────
@@ -144,14 +161,15 @@ async def test_day_reward_uses_best_eligible_and_caps_at_quarter_of_checkin(clie
     await checkin_entry(1, "2026-10-26", 1000)  # 封顶 250
     for _ in range(5):
         await play(client, 1, 10)               # 前 5 局系数 1.0
-    await play(client, 1, 1000)                 # 第 6 局 ×0.9 -> 可得 900，被封顶 250
+    await play(client, 1, 1000)                 # 无倍率 -> 可得 1000，被封顶 250
     _, data = await client.request("/api/rhythm", user=1)
     day = data["rewards"]["day"]
-    assert (day["attempts"], day["best_score"], day["best_eligible"], day["cap"], day["amount"]) == (6, 1000, 900, 250, 250)
-    assert day["claimable"] is True and day["next_coef_bp"] == 9000
+    assert (day["attempts"], day["best_score"], day["best_eligible"], day["cap"], day["amount"]) == (6, 1000, 1000, 250, 250)
+    assert day["claimable"] is True and day["next_coef_bp"] == 10000
 
+    bal_before = await balance(1)
     code, claim = await client.request("/api/rhythm/rewards/claim", {"kind": "day", "period": "2026-10-26"}, user=1)
-    assert code == 200 and claim["credited"] == 250 and await balance(1) == 250
+    assert code == 200 and claim["credited"] == 250 and await balance(1) == bal_before + 250
     assert claim["rewards"]["day"]["claimed"] is True
     ledger = await fetch("SELECT kind,reference,delta FROM points_ledger WHERE user_id='1' AND kind='rhythm_reward'")
     assert [(r["kind"], r["delta"]) for r in ledger] == [("rhythm_reward", 250)]
@@ -160,7 +178,7 @@ async def test_day_reward_uses_best_eligible_and_caps_at_quarter_of_checkin(clie
     client.clock.advance(20)
     await play(client, 1, 2000, duration=30000, passed=50)
     assert (await client.request("/api/rhythm/rewards/claim", {"kind": "day", "period": "2026-10-26"}, user=1))[0] == 409
-    assert await balance(1) == 250
+    assert await balance(1) == bal_before + 200  # 领过奖励后又玩 1 局扣了 50
 
 
 async def test_day_reward_below_cap_pays_exact_eligible_points(client):
@@ -259,8 +277,9 @@ async def test_champion_bonuses_next_workday_week_and_month(client):
     code, one_claim = await client.request("/api/rhythm/rewards/claim", {"kind": "next", "period": "2026-10-26"}, user=1)
     assert code == 200 and one_claim["credited"] == 0 and one_claim["tickets_granted"]["ticket_type"] == "ten"
     assert (await client.request("/api/rhythm/rewards/claim", {"kind": "next", "period": "2026-10-26"}, user=1))[0] == 409
+    bal2_before = await balance(2)
     code, claim = await client.request("/api/rhythm/rewards/claim", {"kind": "next", "period": "2026-10-26"}, user=2)
-    assert code == 200 and claim["credited"] == 250 and await balance(2) == 250
+    assert code == 200 and claim["credited"] == 250 and await balance(2) == bal2_before + 250
     assert (await client.request("/api/rhythm/rewards/claim", {"kind": "next", "period": "2026-10-26"}, user=2))[0] == 409
 
     # 周五：user4 刷出 3000 分（当日奖励仍被封顶 250），user5 低分
@@ -283,7 +302,7 @@ async def test_champion_bonuses_next_workday_week_and_month(client):
     for kind, period, amount in (("next", "2026-10-30", 250), ("week", "2026-10-26", 500), ("month", "2026-10", 750)):
         code, claim = await client.request("/api/rhythm/rewards/claim", {"kind": kind, "period": period}, user=4)
         assert code == 200 and claim["credited"] == amount, (kind, claim)
-    assert await balance(4) == 1500
+    assert await balance(4) == 2450  # 初始 1000 - 挑战费 50 + (250 + 500 + 750)
     assert (await client.request("/api/rhythm/rewards/claim", {"kind": "week", "period": "2026-10-26"}, user=4))[0] == 409
     # 非榜首领不到
     assert (await client.request("/api/rhythm/rewards/claim", {"kind": "week", "period": "2026-10-26"}, user=2))[0] == 409

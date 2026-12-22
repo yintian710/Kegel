@@ -17,9 +17,10 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "quality_pow": 3, "combo_cap": 40, "time_cap": 120,
     },
     "reward": {
+        "entry_cost": 50,
         "cap_bp": 2500,
-        "attempt_tiers": [{"through": 5, "bp": 10000}, {"through": 10, "bp": 9000}, {"through": 20, "bp": 8000}],
-        "rest_bp": 5000,
+        "attempt_tiers": [],
+        "rest_bp": 10000,
         "week_multiplier": 2, "month_multiplier": 3,
         "rank_ticket_tiers": [
             {"through": 1, "ticket_type": "ten", "count": 2},
@@ -42,7 +43,7 @@ _CHALLENGE_SPEC: dict[str, tuple[str, float, float]] = {
     "base_tap": ("int", 0, 1000), "base_hold": ("int", 0, 1000), "base_hold_per_sec": ("int", 0, 1000),
     "quality_pow": ("float", 1, 8), "combo_cap": ("int", 1, 1000), "time_cap": ("int", 1, 3600),
 }
-_REWARD_KEYS = {"cap_bp", "attempt_tiers", "rest_bp", "week_multiplier", "month_multiplier", "rank_ticket_tiers"}
+_REWARD_KEYS = {"entry_cost", "cap_bp", "attempt_tiers", "rest_bp", "week_multiplier", "month_multiplier", "rank_ticket_tiers"}
 _TICKET_TYPES = {"single", "ten", "hundred"}
 
 
@@ -101,6 +102,7 @@ def validate(raw: Any) -> dict[str, Any]:
     reward = config["reward"]
     if set(reward) - _REWARD_KEYS:
         raise APIError("奖励配置包含不支持的项")
+    reward["entry_cost"] = _number(reward.get("entry_cost", 50), "int", 0, 10000, "挑战消耗积分")
     reward["cap_bp"] = _number(reward["cap_bp"], "int", 0, 10000, "打卡积分封顶比例")
     reward["rest_bp"] = _number(reward["rest_bp"], "int", 0, 10000, "超出分档后的系数")
     reward["week_multiplier"] = _number(reward["week_multiplier"], "int", 1, 20, "周奖励倍数")

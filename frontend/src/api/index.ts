@@ -473,6 +473,7 @@ export type RhythmConfig = RhythmGameConfig & {
     cap_bp: number
     attempt_tiers: Array<{ through: number; bp: number }>
     rest_bp: number
+    entry_cost?: number
     week_multiplier: number
     month_multiplier: number
     rank_ticket_tiers?: Array<{ through: number; ticket_type: TicketType; count: number }>
@@ -483,7 +484,7 @@ export interface RhythmBoardRow { rank: number; user_id: string; username: strin
 export interface RhythmBoardScope { period: string; ranked: boolean; rows: RhythmBoardRow[]; mine: RhythmBoardRow | null; total: number }
 export interface RhythmDayReward {
   period: string; day: string; ranked: boolean; has_checkin?: boolean; attempts: number; best_score: number; best_eligible: number
-  checkin_points: number; cap: number; amount: number; claimed: boolean; claimable: boolean; next_coef_bp: number
+  checkin_points: number; cap: number; amount: number; claimed: boolean; claimable: boolean; next_coef_bp: number; entry_cost?: number
 }
 export interface RhythmPeriodReward {
   period: string; amount: number; claimed: boolean; claimable: boolean; champion: string | null; is_champion: boolean
@@ -498,11 +499,13 @@ export interface RhythmData {
 }
 export interface RhythmAttemptInput { client_id: string; duration_ms: number; passed_notes: number; score: number; tier: number; avg_score: number }
 export interface RhythmAttempt { id: string; day: string; attempt_no: number; score: number; duration_ms: number; passed_notes: number; avg_score: number; tier: number; coef_bp: number; eligible_points: number }
-export interface RhythmAttemptData { attempt: RhythmAttempt; rewards: RhythmRewards }
+export interface RhythmStartData { client_id: string; entry_cost: number; balance: number }
+export interface RhythmAttemptData { attempt: RhythmAttempt; balance?: number; rewards: RhythmRewards }
 export type RhythmRewardKind = 'day' | 'next' | 'week' | 'month'
 export interface RhythmClaimData { kind: RhythmRewardKind; period: string; credited: number; tickets_granted?: RhythmTicketReward | null; balance: number; rewards: RhythmRewards }
 export const rhythm = {
   overview: (config?: RequestConfig) => get<RhythmData>('/rhythm', config),
+  start: (clientId: string, config?: RequestConfig) => post<RhythmStartData>('/rhythm/start', { client_id: clientId }, config),
   submit: (input: RhythmAttemptInput, config?: RequestConfig) => post<RhythmAttemptData>('/rhythm/attempts', input, config),
   claim: (input: { kind: RhythmRewardKind; period: string }, config?: RequestConfig) => post<RhythmClaimData>('/rhythm/rewards/claim', input, config),
 }
