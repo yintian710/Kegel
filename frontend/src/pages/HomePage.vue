@@ -5,7 +5,7 @@ import { useBodyAttributes } from '../composables/useBodyAttributes'
 import ActionGuide from '../components/ActionGuide.vue'
 import PelvicMotion from '../components/PelvicMotion.vue'
 import RhythmGame from '../components/RhythmGame.vue'
-import { DEFAULT_RHYTHM_CONFIG, normalizeRhythmConfig, type RhythmConfig, type RoundPlan, type RoundResult } from '../composables/rhythmScoring'
+import { DEFAULT_RHYTHM_CONFIG, buildPracticeChart, normalizeRhythmConfig, type Note, type RhythmConfig, type RhythmNoteEvent, type TrackResult } from '../composables/rhythmScoring'
 import { ft, preferences, playFeedbackSound, preferenceQuery, triggerHaptic } from '../composables/usePreferences'
 import { useIdentity } from '../composables/useIdentity'
 import { readPracticePreferences } from '../composables/useLocalPractice'
@@ -43,7 +43,7 @@ let unmounted = false
 const MODE_KEY = 'kegel_home_mode'
 const rhythmOn = ref(readMode() === 'rhythm')
 const rhythmConfig = ref<RhythmConfig>(DEFAULT_RHYTHM_CONFIG)
-const rhythmRef = ref<{ playRound: (plan: RoundPlan, upcoming?: RoundPlan[]) => Promise<RoundResult> } | null>(null)
+const rhythmRef = ref<{ playTrack: (notes: Note[], totalSeconds: number) => Promise<TrackResult> } | null>(null)
 const rhythmPlaying = ref(false)
 const rhythmPending = ref(false)
 const lastRound = ref<{ index: number; score: number; passed: boolean } | null>(null)
@@ -338,31 +338,43 @@ async function advance(): Promise<void> {
 
 const sleep = (ms: number) => new Promise<void>((resolve) => window.setTimeout(resolve, ms))
 
-// 本轮通过后沿用经典流程提交；服务端要求两次推进间隔 >= min_step_seconds，因此先等到可推进再提交，失败则重试
+function onRhythmNote(event: RhythmNoteEvent): void {
+  trackAction('checkin_rhythm_note', {
+    type: event.type,
+    score: Math.round(event.score * 10) / 10,
+    threshold: Math.round(event.threshold),
+    ok: event.ok,
+  })
+}
+
+// 整条节奏轨道通过后依次完成剩余步骤与打卡；服务端要求两次推进间隔 >= min_step_seconds，按 readyAt 等待后提交
 async function rhythmCommit(): Promise<void> {
   rhythmPending.value = true
   try {
-    for (let attempt = 0; attempt < 4 && !unmounted; attempt++) {
-      while (!unmounted && activeSession.value && Date.now() < readyAt.value) await sleep(200)
-      if (unmounted || !activeSession.value) break
-      const before = step.value
-      if (step.value < repetitions.value - 1) {
-        await advanceStep()
-        if (step.value > before) {
-          rhythmPending.value = false
-          return
+    while (!unmounted && activeSession.value && !completed.value) {
+      let progressed = false
+      for (let attempt = 0; attempt < 4 && !unmounted; attempt++) {
+        while (!unmounted && activeSession.value && Date.now() < readyAt.value) await sleep(200)
+        if (unmounted || !activeSession.value) break
+        const before = step.value
+        if (step.value < repetitions.value - 1) {
+          await advanceStep()
+          if (step.value > before) {
+            progressed = true
+            break
+          }
+        } else {
+          await completeSession()
+          if (completed.value) {
+            rhythmPending.value = false
+            return
+          }
         }
-      } else {
-        await completeSession()
-        if (completed.value) {
-          rhythmPending.value = false
-          return
-        }
+        await sleep(1200)
       }
-      await sleep(1200)
+      if (!progressed && !completed.value) break
     }
-    // 会话已失效则无需再提交
-    if (!activeSession.value) rhythmPending.value = false
+    if (!activeSession.value || completed.value) rhythmPending.value = false
   } finally {
     if (unmounted) rhythmPending.value = false
   }
@@ -383,28 +395,30 @@ async function rhythmGo(): Promise<void> {
       return
     }
   }
-  const index = step.value
-  const plan: RoundPlan = {
-    phases: [
-      { kind: 'hold', seconds: 3, label: ft('收紧') },
-      { kind: 'release', seconds: 2, label: '放松' },
-    ],
-  }
-  let result: RoundResult
+  const remainingCount = Math.max(1, repetitions.value - step.value)
+  const chart = buildPracticeChart(remainingCount, 5, 60, ft('收紧'))
+  let result: TrackResult
   rhythmPlaying.value = true
   try {
-    const upcoming = Array.from({ length: Math.max(0, repetitions.value - index - 1) }, () => plan)
-    result = await rhythmRef.value.playRound(plan, upcoming)
+    result = await rhythmRef.value.playTrack(chart.notes, chart.totalSeconds)
   } catch {
     return // 取消 / 切换模式 / 卸载
   } finally {
     rhythmPlaying.value = false
   }
   if (unmounted) return
-  lastRound.value = { index, score: result.score, passed: result.passed }
-  trackAction('checkin_rhythm_round', { step: index + 1, score: result.score, passed: result.passed })
-  if (!result.passed) {
-    notify(`得分 ${result.score}，未达 ${result.passScore} 分，需要重新打卡`)
+  const passScore = rhythmConfig.value.pass_score
+  const passed = result.avgScore >= passScore
+  lastRound.value = { index: step.value, score: result.avgScore, passed }
+  trackAction('checkin_rhythm_track', {
+    avg_score: result.avgScore,
+    passed_notes: result.passedNotes,
+    total_notes: result.totalNotes,
+    passed,
+    repetitions: remainingCount,
+  })
+  if (!passed) {
+    notify(`均分 ${result.avgScore}，未达 ${passScore} 分，需要重新完成`)
     return
   }
   playFeedbackSound('step')
@@ -413,9 +427,8 @@ async function rhythmGo(): Promise<void> {
 }
 
 const rhythmButtonText = computed(() => {
-  if (rhythmPending.value) return '继续提交本次打卡'
-  const n = Math.min(step.value + 1, repetitions.value)
-  return lastRound.value && !lastRound.value.passed && lastRound.value.index === step.value ? `重新打第 ${n} 次` : `开始第 ${n} 次打卡`
+  if (rhythmPending.value) return `提交打卡中（${Math.min(step.value + 1, repetitions.value)}/${repetitions.value}）`
+  return lastRound.value && !lastRound.value.passed ? '重新开始节奏打卡' : '开始节奏打卡'
 })
 
 async function startSession(): Promise<void> {
@@ -626,16 +639,25 @@ onBeforeUnmount(() => {
         </div>
 
         <div v-if="rhythmOn && !completed" class="rhythm-stage" data-interactive>
-          <RhythmGame ref="rhythmRef" :config="rhythmConfig" compact />
+          <RhythmGame
+            ref="rhythmRef"
+            :config="rhythmConfig"
+            compact
+            no-practice
+            :start-label="rhythmButtonText"
+            :disabled="busy || (rhythmPending && !activeSession)"
+            @start="rhythmGo"
+            @note="onRhythmNote"
+          />
           <div class="rhythm-bar">
             <div class="rhythm-info">
-              第 {{ Math.min(step + 1, repetitions) }} / {{ repetitions }} 次打卡 · 3 秒{{ ft('收紧') }} + 2 秒放松 · {{ rhythmConfig.pass_score }} 分通过
+              共 {{ repetitions }} 组连续节奏 · 3 秒{{ ft('收紧') }} + 2 秒放松（组间随机短按）· 均分 {{ rhythmConfig.pass_score }} 分通过
               <span v-if="lastRound" :class="lastRound.passed ? 'rhythm-ok' : 'rhythm-bad'">
-                第 {{ lastRound.index + 1 }} 次得分 {{ lastRound.score }}{{ lastRound.passed ? ' ✓' : ' ✗ 未通过' }}
+                上次均分 {{ lastRound.score }}{{ lastRound.passed ? ' ✓' : ' ✗ 未通过' }}
               </span>
             </div>
-            <button type="button" class="btn-primary rhythm-go" :disabled="rhythmPlaying || busy || (rhythmPending && !activeSession)" @click="rhythmGo">
-              {{ rhythmPlaying ? '进行中…' : rhythmButtonText }}
+            <button v-if="rhythmPending && activeSession" type="button" class="btn-primary rhythm-go" :disabled="busy" @click="rhythmGo">
+              {{ rhythmButtonText }}
             </button>
           </div>
         </div>

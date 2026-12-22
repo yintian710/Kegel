@@ -31,7 +31,8 @@ const props = withDefaults(defineProps<{
   compact?: boolean
   disabled?: boolean
   noPractice?: boolean
-}>(), { showFigure: true, compact: false, disabled: false, noPractice: false })
+  startLabel?: string
+}>(), { showFigure: true, compact: false, disabled: false, noPractice: false, startLabel: '开始挑战' })
 
 const emit = defineEmits<{
   phase: [event: RhythmPhaseEvent]
@@ -822,13 +823,13 @@ const phaseLabel = computed(() => {
 const hintText = computed(() => {
   if (mode.value === 'round' || mode.value === 'track') return '跟着音符收紧、放松，中途留意短按提示'
   if (mode.value === 'challenge') return TIER_HINTS[tier.value]
-  if (props.noPractice) return '点击下方「开始挑战」直接开局'
+  if (props.noPractice) return `点击下方「${props.startLabel}」直接开局`
   return '按住空格 / 点击下方按钮练习手感'
 })
 const padActive = computed(() => held.value || expectHold.value)
 const padLabel = computed(() => {
   if (mode.value === 'idle') {
-    if (props.noPractice) return '开始挑战'
+    if (props.noPractice) return props.startLabel
     return held.value ? ft('收紧提拉') : '按住练习'
   }
   return padActive.value ? ft('收紧提拉') : '放松'
