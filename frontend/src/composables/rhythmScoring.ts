@@ -34,12 +34,12 @@ export const DEFAULT_RHYTHM_CONFIG: RhythmConfig = {
   pass_score: 80,
   challenge: {
     start_threshold: 80,
-    end_threshold: 95,
+    end_threshold: 92,
     ramp_start: 10,
     ramp_end: 120,
     lives: 3,
-    perfect_ms: 25,
-    zero_ms: 260,
+    perfect_ms: 45,
+    zero_ms: 300,
     tap_max_hold_ms: 250,
     hold_min: [1.0, 0.8],
     hold_max: [1.8, 2.6],
@@ -123,9 +123,9 @@ export const HOLD_TEXTS = ['收紧', '稳住别抖', '核心提拉', '提住', '
 
 const TIER_SECONDS = 24
 const DIFFICULTY_SPAN = 120
-const HOLD_WINDOW = 0.28
+const HOLD_WINDOW = 0.34
 const HOLD_EDGE_TOLERANCE = 0.1
-const TAP_MATCH = 0.22
+const TAP_MATCH = 0.25
 const SAMPLE_STEP = 0.01
 
 const clamp = (x: number, a: number, b: number) => Math.min(b, Math.max(a, x))
@@ -149,7 +149,7 @@ export function edgeScore(dt: number, cfg: RhythmConfig): number {
   if (a <= perfect) return 100
   if (a >= zero) return 0
   const u = (a - perfect) / (zero - perfect)
-  return 100 * Math.pow(1 - u, 1.3)
+  return 100 * Math.pow(1 - u, 1.15)
 }
 
 function pressedAt(presses: Press[], x: number, tNow: number): boolean {
