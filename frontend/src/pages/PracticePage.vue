@@ -582,7 +582,7 @@ async function startRhythm(): Promise<void> {
   if (!plan) return
   const total = Math.min(RHYTHM_LIMITS.maxRepetitions, settings.value.repetitions)
   const interval = Math.min(RHYTHM_LIMITS.maxSeconds, settings.value.intervalSeconds)
-  const chart = buildPracticeChart(total, interval, settings.value.liftPercent, settings.value.liftLabel)
+  const chart = buildPracticeChart(total, interval, settings.value.liftEnd, settings.value.phaseNames[0] || '收紧')
   rhythmAbort = false
   rhythmDone.value = null
   rhythmScores.value = []

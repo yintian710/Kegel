@@ -269,24 +269,26 @@ export function buildPracticeChart(
   rng: () => number = Math.random,
 ): { notes: Note[]; totalSeconds: number } {
   const notes: Note[] = []
-  const holdDur = Math.max(0.8, Math.round(intervalSeconds * (liftPercent / 100) * 10) / 10)
-  const gapDur = Math.max(0.4, intervalSeconds - holdDur)
+  const safeLift = Number.isFinite(liftPercent) && liftPercent > 0 ? Math.min(90, liftPercent) : 45
+  const holdDur = Math.max(0.8, Math.round(intervalSeconds * (safeLift / 100) * 10) / 10)
+  const restDur = Math.max(0.4, intervalSeconds - holdDur)
   let cursor = 0
   for (let i = 0; i < repetitions; i++) {
-    notes.push({ type: 'hold', t: cursor, d: holdDur, text: liftLabel || '收紧' })
-    const gapStart = cursor + holdDur
-    // 间隙足够长且非最后一组时，约 45% 概率随机插入 1–2 个短按
-    if (gapDur >= 1.3 && rng() < 0.45) {
-      const count = gapDur >= 2.2 && rng() < 0.45 ? 2 : 1
-      const step = count === 2 ? Math.min(0.55, gapDur * 0.28) : 0
-      const start = gapStart + (gapDur - step * (count - 1)) / 2
+    // 完整保留每一轮长按训练（收紧 + 原有放松/休息）
+    notes.push({ type: 'hold', t: Math.round(cursor * 100) / 100, d: holdDur, text: liftLabel || '收紧' })
+    cursor += holdDur + restDur
+    // 仅在两次长按训练之间，随机插入一段独立的短按小节（前后各留缓冲，不占用休息时间）
+    if (i < repetitions - 1 && rng() < 0.5) {
+      const count = rng() < 0.45 ? 2 : 1
+      const step = 0.65
+      cursor += 0.4
       for (let j = 0; j < count; j++) {
-        notes.push({ type: 'tap', t: Math.round((start + j * step) * 100) / 100, text: '快点' })
+        notes.push({ type: 'tap', t: Math.round((cursor + j * step) * 100) / 100, text: '快点' })
       }
+      cursor += (count - 1) * step + 0.7
     }
-    cursor += intervalSeconds
   }
-  return { notes, totalSeconds: cursor }
+  return { notes, totalSeconds: Math.round(cursor * 100) / 100 }
 }
 
 /**
