@@ -538,12 +538,14 @@ async def rhythm_complete_session(user: dict | None, visitor: str, body: dict) -
                flow_id=excluded.flow_id,eligible=excluded.eligible,mode='rhythm',repetitions=excluded.repetitions,interval_seconds=5""",
             today, identity["id"], token, repetitions, now, now + practice.IDLE_SECONDS,
             int(settings["min_step_seconds"]), flow_id, eligible, repetitions)
+        step_gap = max(float(int(settings["min_step_seconds"])), (duration_ms / 1000) / repetitions)
         for group_no in range(1, repetitions + 1):
+            trigger_at = now - (repetitions - group_no + 1) * step_gap
             await execute(
                 """INSERT INTO practice_triggers(id,day,user_id,username,flow_id,group_no,min_seconds,created_at,mode,repetitions)
                    VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'rhythm',$9) ON CONFLICT(flow_id,group_no) DO NOTHING""",
                 next_id(), today, identity["id"], identity["username"], flow_id, group_no,
-                int(settings["min_step_seconds"]), now, repetitions)
+                int(settings["min_step_seconds"]), trigger_at, repetitions)
         row = await fetch_one("SELECT * FROM sessions WHERE day=$1 AND user_id=$2", today, identity["id"])
         entry = None
         streak_days = None

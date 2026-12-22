@@ -427,3 +427,6 @@ async def test_rhythm_complete_one_shot(client):
     assert res["session"]["step"] == 3
     triggers = await fetch("SELECT group_no, mode FROM practice_triggers WHERE user_id='7' ORDER BY group_no")
     assert [(r["group_no"], r["mode"]) for r in triggers] == [(1, "rhythm"), (2, "rhythm"), (3, "rhythm")]
+    # 关键：节奏打卡完成后能直接领取奖励，不能报 429 练习间隔未达标
+    claim_code, claim_res = await client.request("/api/claim", {}, user=7)
+    assert claim_code == 200, claim_res
