@@ -572,7 +572,7 @@ onBeforeUnmount(() => {
   gap: 24px;
   align-items: start;
 }
-.bet-sidebar { display: flex; flex-direction: column; gap: 20px; }
+.bet-sidebar { display: flex; flex-direction: column; gap: 20px; position: sticky; top: 76px; }
 .bet-nav-list { display: flex; flex-direction: column; gap: 8px; }
 .bet-nav-item {
   display: flex;
@@ -603,6 +603,7 @@ onBeforeUnmount(() => {
 .bet-detail-panel { min-width: 0; }
 @media (max-width: 720px) {
   .bet-master-detail { grid-template-columns: 1fr; }
+  .bet-sidebar { position: static; }
   .bet-nav-list { flex-direction: row; flex-wrap: wrap; }
   .bet-nav-item { flex: 1 1 auto; }
   .bet-nav-arrow { display: none; }

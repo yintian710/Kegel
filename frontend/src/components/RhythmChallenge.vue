@@ -48,6 +48,18 @@ function savePending(item: RhythmAttemptInput | null): void {
   } catch { /* ignore storage errors */ }
 }
 
+const viewTabs = [
+  { key: 'play', label: '🎮 挑战' },
+  { key: 'board', label: '🏆 排行榜' },
+  { key: 'rewards', label: '🎁 奖励' },
+] as const
+const viewKey = ref<(typeof viewTabs)[number]['key']>('play')
+const claimableCount = computed(() => {
+  const rw = rewards.value
+  if (!rw) return 0
+  return [rw.day.claimable, rw.next.claimable, rw.week.claimable, rw.month.claimable].filter(Boolean).length
+})
+
 const boardTabs = [
   { key: 'day', label: '今日' },
   { key: 'week', label: '本周' },
@@ -243,7 +255,23 @@ onMounted(async () => {
   <div class="rc">
     <div v-if="notice" class="rc-notice" :class="{ 'is-error': noticeError }">{{ notice }}</div>
 
-    <section class="rc-section">
+    <div class="rc-view-tabs" role="tablist" aria-label="节奏挑战视图">
+      <button
+        v-for="t in viewTabs"
+        :key="t.key"
+        type="button"
+        role="tab"
+        :aria-selected="viewKey === t.key"
+        class="rc-view-tab"
+        :class="{ active: viewKey === t.key }"
+        @click="viewKey = t.key"
+      >
+        {{ t.label }}
+        <span v-if="t.key === 'rewards' && claimableCount > 0" class="rc-badge">{{ claimableCount }}</span>
+      </button>
+    </div>
+
+    <section v-show="viewKey === 'play'" class="rc-section">
       <h2 class="rc-title">🥁 节奏挑战</h2>
       <p class="rc-rules">
         按住空格（触屏按住大按钮）跟<strong>长条</strong>收紧、<strong>短块</strong>快点。共 {{ ch.lives }} 条命，通过线随时间从 {{ ch.start_threshold }} 升至 {{ ch.end_threshold }} 分。
@@ -285,7 +313,7 @@ onMounted(async () => {
       </div>
     </section>
 
-    <section v-if="rewards" class="rc-section">
+    <section v-if="rewards && viewKey === 'rewards'" class="rc-section">
       <h2 class="rc-title">🎁 奖励</h2>
       <div class="rc-reward-main">
         <div class="rc-reward-nums">
@@ -350,7 +378,7 @@ onMounted(async () => {
       </div>
     </section>
 
-    <section class="rc-section">
+    <section v-show="viewKey === 'board'" class="rc-section">
       <h2 class="rc-title">🏆 排行榜</h2>
       <div class="rc-tabs">
         <button
@@ -408,6 +436,48 @@ onMounted(async () => {
   margin-bottom: 16px;
 }
 .rc-notice.is-error { background: rgba(220, 38, 38, 0.1); color: #b91c1c; }
+.rc-view-tabs {
+  display: inline-flex;
+  gap: 6px;
+  padding: 4px;
+  margin-bottom: 14px;
+  border-radius: 12px;
+  background: #edf4f3;
+  border: 1px solid #d7e3e1;
+}
+.rc-view-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 34px;
+  padding: 0 16px;
+  border: none;
+  border-radius: 9px;
+  background: transparent;
+  color: #4b5c5b;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.15s, color 0.15s, box-shadow 0.15s;
+}
+.rc-view-tab:hover { color: #0f766e; }
+.rc-view-tab.active {
+  background: #fff;
+  color: #0f766e;
+  box-shadow: 0 1px 4px rgba(15, 118, 110, 0.12);
+}
+.rc-badge {
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: #ef4444;
+  color: #fff;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 18px;
+  text-align: center;
+}
 .rc-section {
   background: #fff;
   border: 1px solid #e6eeed;

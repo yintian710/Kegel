@@ -917,6 +917,8 @@ onMounted(() => {
 
 /* 右侧我的排名卡片 */
 .my-rank-sidebar-card {
+  position: sticky;
+  top: 76px;
   background: var(--bg-card);
   border: 1px solid var(--border);
   border-radius: var(--radius);
@@ -1003,6 +1005,9 @@ onMounted(() => {
 @media (max-width: 900px) {
   .lb-content-grid {
     grid-template-columns: 1fr;
+  }
+  .my-rank-sidebar-card {
+    position: static;
   }
 }
 

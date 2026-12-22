@@ -501,6 +501,8 @@ onMounted(() => {
   display: flex;
   flex-direction: column;
   gap: 6px;
+  position: sticky;
+  top: 76px;
 }
 
 .p-menu-btn {
@@ -739,6 +741,9 @@ onMounted(() => {
 @media (max-width: 900px) {
   .profile-main-grid {
     grid-template-columns: 1fr;
+  }
+  .profile-sidebar-menu {
+    position: static;
   }
   .punch-stats-summary-row {
     grid-template-columns: 1fr;

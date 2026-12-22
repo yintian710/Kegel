@@ -1415,6 +1415,8 @@ onUnmounted(() => {
   display: flex;
   flex-direction: column;
   gap: 20px;
+  position: sticky;
+  top: 76px;
 }
 
 .titles-nav-list {
@@ -2571,6 +2573,9 @@ onUnmounted(() => {
 @media (max-width: 900px) {
   .titles-master-detail-grid {
     grid-template-columns: minmax(0, 1fr);
+  }
+  .titles-menu-sidebar {
+    position: static;
   }
   .draw-arena-card {
     grid-template-columns: 1fr;
