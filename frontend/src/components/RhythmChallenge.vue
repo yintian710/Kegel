@@ -285,6 +285,26 @@ onMounted(async () => {
           <span v-for="(line, i) in rankTicketLines" :key="line">{{ i ? ' · ' : '' }}{{ line }}</span>
         </div>
       </div>
+      <div v-if="rewards" class="rc-play-stats">
+        <div class="rc-reward-nums">
+          <div><small>今日次数</small><b>{{ rewards.day.attempts }}</b></div>
+          <div><small>最高原始分</small><b>{{ rewards.day.best_score }}</b></div>
+          <div><small>最高计入分</small><b>{{ rewards.day.best_eligible }}</b></div>
+          <div><small>今日打卡积分</small><b>{{ rewards.day.checkin_points }}</b></div>
+          <div><small>上限（打卡 25%）</small><b>{{ rewards.day.cap }}</b></div>
+          <div><small>下一次系数</small><b>{{ coefText(rewards.day.next_coef_bp) }}</b></div>
+        </div>
+        <div v-if="rewards.day.cap > 0" class="rc-progress-wrap">
+          <div class="rc-progress-head">
+            <span>今日封顶进度</span>
+            <span>{{ rewards.day.amount }} / {{ rewards.day.cap }} 积分（{{ capPercent }}%）</span>
+          </div>
+          <div class="rc-progress-bar"><div class="rc-progress-fill" :style="{ width: `${capPercent}%` }"></div></div>
+        </div>
+        <p v-else-if="rewards.day.has_checkin === false" class="rc-tip">
+          今日尚未完成打卡：先回首页打卡后即可解锁今日奖励积分（以及作为冠军时的周/月/次日积分）。
+        </p>
+      </div>
       <RhythmGame ref="game" :config="config" :show-figure="true" :disabled="submitting" />
       <div class="rc-actions">
         <button class="rc-btn rc-btn-primary" type="button" :disabled="playing || submitting" @click="start">
@@ -316,24 +336,6 @@ onMounted(async () => {
     <section v-if="rewards && viewKey === 'rewards'" class="rc-section">
       <h2 class="rc-title">🎁 奖励</h2>
       <div class="rc-reward-main">
-        <div class="rc-reward-nums">
-          <div><small>今日次数</small><b>{{ rewards.day.attempts }}</b></div>
-          <div><small>最高原始分</small><b>{{ rewards.day.best_score }}</b></div>
-          <div><small>最高计入分</small><b>{{ rewards.day.best_eligible }}</b></div>
-          <div><small>今日打卡积分</small><b>{{ rewards.day.checkin_points }}</b></div>
-          <div><small>上限（打卡 25%）</small><b>{{ rewards.day.cap }}</b></div>
-          <div><small>下一次系数</small><b>{{ coefText(rewards.day.next_coef_bp) }}</b></div>
-        </div>
-        <div v-if="rewards.day.cap > 0" class="rc-progress-wrap">
-          <div class="rc-progress-head">
-            <span>今日封顶进度</span>
-            <span>{{ rewards.day.amount }} / {{ rewards.day.cap }} 积分（{{ capPercent }}%）</span>
-          </div>
-          <div class="rc-progress-bar"><div class="rc-progress-fill" :style="{ width: `${capPercent}%` }"></div></div>
-        </div>
-        <p v-else-if="rewards.day.has_checkin === false" class="rc-tip">
-          今日尚未完成打卡：先回首页打卡后即可解锁今日奖励积分（以及作为冠军时的周/月/次日积分）。
-        </p>
         <div class="rc-claim-row">
           <div class="rc-claim-info">
             <span class="rc-claim-label">今日奖励</span>
@@ -527,6 +529,7 @@ onMounted(async () => {
   line-height: 1.7;
 }
 .rc-rules-box p { margin: 0 0 4px; }
+.rc-play-stats { margin-bottom: 14px; }
 .rc-progress-wrap { margin-top: 10px; }
 .rc-progress-head { display: flex; justify-content: space-between; font-size: 12px; color: #5b6b6a; margin-bottom: 4px; }
 .rc-progress-bar { height: 8px; border-radius: 999px; background: #e6eeed; overflow: hidden; }
