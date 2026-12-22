@@ -85,6 +85,7 @@ let T0 = 0 // performance seconds at game time 0; negative game time = lead-in
 let pausedAt = 0
 let presses: Press[] = []
 let curPress: Press | null = null
+let demoPress: { down: number; downWall: number } | null = null
 let active: Job | null = null
 let feedbacks: Feedback[] = []
 let notes: Note[] = []
@@ -398,6 +399,9 @@ function press(ts: number) {
   if (mode.value !== 'idle') {
     curPress = { down: stampSec(ts) - T0, up: null }
     presses.push(curPress)
+  } else {
+    const dt = reducedMotion.matches ? 0.4 : (performance.now() / 1000) % 6 - 1.5
+    demoPress = { down: dt, downWall: performance.now() / 1000 }
   }
 }
 
@@ -407,6 +411,35 @@ function release(ts: number) {
   if (curPress) {
     curPress.up = stampSec(ts) - T0
     curPress = null
+  } else if (demoPress && !props.noPractice && mode.value === 'idle') {
+    const elapsed = Math.max(0, performance.now() / 1000 - demoPress.downWall)
+    const p: Press = { down: demoPress.down, up: demoPress.down + elapsed }
+    const c = cfg.value
+    let bestNote: Note | null = null
+    let bestDist = Infinity
+    for (const n of DEMO_NOTES) {
+      const dist = Math.abs(p.down - n.t)
+      if (dist < bestDist) {
+        bestDist = dist
+        bestNote = n
+      }
+    }
+    let scored = 0
+    let label = '练习'
+    if (bestNote) {
+      label = bestNote.type === 'hold' ? '长按' : '点按'
+      const r = bestNote.type === 'hold'
+        ? judgeHold(bestNote, [{ ...p }], p.up ?? p.down, c)
+        : judgeTap(bestNote, [{ ...p }], p.up ?? p.down, c)
+      scored = Math.round(r.score)
+    }
+    const ok = scored >= c.pass_score
+    showFlash(`${label} ${scored} 分${ok ? ' ✓' : ''}`, ok, 1200)
+    log.value = [
+      { id: ++logId, ok, text: `试练${label} ${scored} / ${c.pass_score}${ok ? ' ✓' : ' ✗'}` },
+      ...log.value,
+    ].slice(0, 4)
+    demoPress = null
   }
 }
 
@@ -593,6 +626,10 @@ function stepTrack(t: number) {
       if (ok) tr.passed++
       n.result = { ok, score: r.score }
       feedbacks.push({ text: String(Math.round(r.score)), ok, born: t })
+      log.value = [
+        { id: ++logId, ok, text: `${n.t.toFixed(1)}s ${n.type === 'hold' ? '长按' : '点按'} ${Math.round(r.score)} / ${c.pass_score}${ok ? ' ✓' : ' ✗'}` },
+        ...log.value,
+      ].slice(0, 4)
       emit('note', { type: n.type, score: r.score, threshold: c.pass_score, ok, points: 0 })
     }
   }
@@ -893,7 +930,7 @@ defineExpose({ playRound, playTrack, startChallenge, pause, resume, cancel, give
         <div v-if="paused" class="rg-paused">已暂停</div>
       </div>
 
-      <ul v-if="showHud && log.length" class="rg-log">
+      <ul v-if="log.length" class="rg-log">
         <li v-for="item in log" :key="item.id" :class="item.ok ? 'ok' : 'bad'">{{ item.text }}</li>
       </ul>
 
