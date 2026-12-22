@@ -347,7 +347,7 @@ function onRhythmNote(event: RhythmNoteEvent): void {
   })
 }
 
-// 整条节奏轨道通过后依次完成剩余步骤与打卡；服务端要求两次推进间隔 >= min_step_seconds，按 readyAt 等待后提交
+// 整条节奏轨道均分达标后依次完成剩余步骤与打卡；服务端要求两次推进间隔 >= min_step_seconds，按 readyAt 等待后提交
 async function rhythmCommit(): Promise<void> {
   rhythmPending.value = true
   try {
@@ -395,8 +395,8 @@ async function rhythmGo(): Promise<void> {
       return
     }
   }
-  const remainingCount = Math.max(1, repetitions.value - step.value)
-  const chart = buildPracticeChart(remainingCount, 5, 60, ft('收紧'))
+  // 节奏模式固定完整打完一组连续轨道（共 repetitions 组 + 组间随机短按），均分达标才提交，否则全部不算
+  const chart = buildPracticeChart(repetitions.value, 5, 60, ft('收紧'))
   let result: TrackResult
   rhythmPlaying.value = true
   try {
@@ -409,18 +409,19 @@ async function rhythmGo(): Promise<void> {
   if (unmounted) return
   const passScore = rhythmConfig.value.pass_score
   const passed = result.avgScore >= passScore
-  lastRound.value = { index: step.value, score: result.avgScore, passed }
+  lastRound.value = { index: 0, score: result.avgScore, passed }
   trackAction('checkin_rhythm_track', {
     avg_score: result.avgScore,
     passed_notes: result.passedNotes,
     total_notes: result.totalNotes,
     passed,
-    repetitions: remainingCount,
+    repetitions: repetitions.value,
   })
   if (!passed) {
-    notify(`均分 ${result.avgScore}，未达 ${passScore} 分，需要重新完成`)
+    notify(`均分 ${result.avgScore}，未达 ${passScore} 分，本次全部不算数，请重新开始`)
     return
   }
+  notify(`均分 ${result.avgScore} 达标！正在自动提交打卡…`)
   playFeedbackSound('step')
   triggerHaptic(20)
   await rhythmCommit()
