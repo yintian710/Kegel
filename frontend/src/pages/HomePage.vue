@@ -347,66 +347,26 @@ function onRhythmNote(event: RhythmNoteEvent): void {
   })
 }
 
-// 整条节奏轨道均分达标后依次完成剩余步骤与打卡；服务端要求两次推进间隔 >= min_step_seconds，按 readyAt 等待后提交
-async function rhythmCommit(): Promise<void> {
-  rhythmPending.value = true
-  try {
-    while (!unmounted && activeSession.value && !completed.value) {
-      let progressed = false
-      for (let attempt = 0; attempt < 4 && !unmounted; attempt++) {
-        while (!unmounted && activeSession.value && Date.now() < readyAt.value) await sleep(200)
-        if (unmounted || !activeSession.value) break
-        const before = step.value
-        if (step.value < repetitions.value - 1) {
-          await advanceStep()
-          if (step.value > before) {
-            progressed = true
-            break
-          }
-        } else {
-          await completeSession()
-          if (completed.value) {
-            rhythmPending.value = false
-            return
-          }
-        }
-        await sleep(1200)
-      }
-      if (!progressed && !completed.value) break
-    }
-    if (!activeSession.value || completed.value) rhythmPending.value = false
-  } finally {
-    if (unmounted) rhythmPending.value = false
-  }
-}
-
+// 整条节奏轨道结束后一次性提交：均分达标立刻完成打卡（跳过经典 1/3 -> 2/3 -> 3/3 分步等待），未达标全部不算
 async function rhythmGo(): Promise<void> {
   if (busy.value || rhythmPlaying.value || completed.value || !rhythmRef.value) return
   entryNotices()
-  if (rhythmPending.value) {
-    await rhythmCommit()
-    return
-  }
   started.value = true
-  if (!activeSession.value) {
-    await startSession()
-    if (!activeSession.value) {
-      started.value = false
-      return
-    }
-  }
-  // 节奏模式固定完整打完一组连续轨道（共 repetitions 组 + 组间随机短按），均分达标才提交，否则全部不算
   const chart = buildPracticeChart(repetitions.value, 5, 60, ft('收紧'))
+  const startedAt = Date.now()
   let result: TrackResult
   rhythmPlaying.value = true
+  trackAction('checkin_start', { mode: 'rhythm' })
   try {
     result = await rhythmRef.value.playTrack(chart.notes, chart.totalSeconds)
   } catch {
+    started.value = false
     return // 取消 / 切换模式 / 卸载
   } finally {
     rhythmPlaying.value = false
   }
   if (unmounted) return
+  const durationMs = Math.max(10_000, Date.now() - startedAt)
   const passScore = rhythmConfig.value.pass_score
   const passed = result.avgScore >= passScore
   lastRound.value = { index: 0, score: result.avgScore, passed }
@@ -418,17 +378,49 @@ async function rhythmGo(): Promise<void> {
     repetitions: repetitions.value,
   })
   if (!passed) {
+    started.value = false
     notify(`均分 ${result.avgScore}，未达 ${passScore} 分，本次全部不算数，请重新开始`)
     return
   }
-  notify(`均分 ${result.avgScore} 达标！正在自动提交打卡…`)
-  playFeedbackSound('step')
-  triggerHaptic(20)
-  await rhythmCommit()
+  busy.value = true
+  rhythmPending.value = true
+  trackAction('checkin_complete', { mode: 'rhythm', avg_score: result.avgScore })
+  try {
+    const response = await sessionApi.rhythmComplete({
+      avg_score: result.avgScore,
+      passed_notes: result.passedNotes,
+      total_notes: result.totalNotes,
+      duration_ms: durationMs,
+    })
+    applySession(response.session)
+    if (response.entry) {
+      entry.value = response.entry
+      completionKind.value = 'server'
+      if (response.entry.streak_days !== undefined) {
+        identity.setStreak(response.entry.streak_days)
+      }
+    }
+    showResult.value = true
+    playFeedbackSound('complete')
+    triggerHaptic([40, 50, 40])
+    if (response.entry) {
+      notify(`🎉 均分 ${result.avgScore} 达标！今日节奏打卡已完成！`)
+    } else if (!statusData.value?.user) {
+      notify(`体验完成（均分 ${result.avgScore}）！登录 LINUX DO 账号后打卡才会计入排名并领取积分。`)
+    } else {
+      notify(`今日节奏打卡已完成（均分 ${result.avgScore}）。`)
+    }
+    await pollStatus()
+  } catch (error) {
+    notify(errorMessage(error))
+  } finally {
+    busy.value = false
+    rhythmPending.value = false
+  }
 }
 
 const rhythmButtonText = computed(() => {
-  if (rhythmPending.value) return `提交打卡中（${Math.min(step.value + 1, repetitions.value)}/${repetitions.value}）`
+  if (rhythmPending.value) return '提交中…'
   return lastRound.value && !lastRound.value.passed ? '重新开始节奏打卡' : '开始节奏打卡'
 })
 
@@ -652,14 +644,11 @@ onBeforeUnmount(() => {
           />
           <div class="rhythm-bar">
             <div class="rhythm-info">
-              共 {{ repetitions }} 组连续节奏 · 3 秒{{ ft('收紧') }} + 2 秒放松（组间随机短按）· 均分 {{ rhythmConfig.pass_score }} 分通过
+              共 {{ repetitions }} 组连续节奏 · 3 秒{{ ft('收紧') }} + 2 秒放松（组间随机短按）· 均分 {{ rhythmConfig.pass_score }} 分达标即刻完成
               <span v-if="lastRound" :class="lastRound.passed ? 'rhythm-ok' : 'rhythm-bad'">
                 上次均分 {{ lastRound.score }}{{ lastRound.passed ? ' ✓' : ' ✗ 未通过' }}
               </span>
             </div>
-            <button v-if="rhythmPending && activeSession" type="button" class="btn-primary rhythm-go" :disabled="busy" @click="rhythmGo">
-              {{ rhythmButtonText }}
-            </button>
           </div>
         </div>
 
@@ -748,8 +737,8 @@ onBeforeUnmount(() => {
           </div>
         </div>
 
-        <!-- 3步打卡步进小节点 -->
-        <div class="step-progress-dots" aria-label="三步练习进程">
+        <!-- 3步打卡步进小节点（仅经典模式显示） -->
+        <div v-if="!rhythmOn || completed" class="step-progress-dots" aria-label="三步练习进程">
           <div
             v-for="idx in repetitions"
             :key="idx"
@@ -769,7 +758,7 @@ onBeforeUnmount(() => {
 
         <!-- 快捷操作提示 -->
         <div class="stage-sub-hint">
-          <span v-if="rhythmOn && !completed">按住 <kbd>Space</kbd> 或下方按钮收紧，松开放松，每次得分达标才算一次打卡</span>
+          <span v-if="rhythmOn && !completed">按住 <kbd>Space</kbd> 或下方按钮收紧，松开放松；整条均分达 {{ rhythmConfig.pass_score }} 分立即完成打卡，未达标全部不算</span>
           <span v-else-if="!completed">按 <kbd>Space</kbd> 空格键或点击屏幕任意位置进入下一步</span>
           <span v-else-if="entry && entry.reward_status === 'unclaimed'" class="text-success">
             🎉 今日打卡达成！按 <kbd>Space</kbd> 空格键或点击任意位置即可领取赠礼

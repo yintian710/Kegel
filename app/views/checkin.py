@@ -61,6 +61,12 @@ async def session_complete(request: Request):
     return good(await checkin.complete_session(current_user(request), visitor_of(request), body))
 
 
+@router.post("/session/rhythm-complete")
+async def session_rhythm_complete(request: Request):
+    body = await json_body(request)
+    return good(await checkin.rhythm_complete_session(current_user(request), visitor_of(request), body))
+
+
 @router.post("/claim")
 async def claim(request: Request):
     await json_body(request)

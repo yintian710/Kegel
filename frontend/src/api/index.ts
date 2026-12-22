@@ -354,6 +354,10 @@ export const session = {
   start: (input: SessionStartInput = {}, config?: RequestConfig) => post<SessionData>('/session/start', input, config),
   step: (token: string, config?: RequestConfig) => post<SessionData>('/session/step', { token }, config),
   complete: (token: string, config?: RequestConfig) => post<SessionCompleteData>('/session/complete', { token }, config),
+  rhythmComplete: (
+    input: { avg_score: number; passed_notes: number; total_notes: number; duration_ms: number },
+    config?: RequestConfig,
+  ) => post<SessionCompleteData>('/session/rhythm-complete', input, config),
 }
 export const leaderboard = {
   streak: (config?: RequestConfig) => get<StreakBoardData>('/leaderboard/streak', config),

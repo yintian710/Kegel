@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import secrets
 import re
 import time
 from datetime import date, datetime, timedelta
@@ -13,6 +14,7 @@ from app.infrastructure.database import execute, fetch, fetch_one, write_txn
 from app.service import auth, catalog, credits, practice, review, rhythm_config, titles, workdays
 from app.utils import timeutil
 from app.utils.exceptions import APIError
+from app.utils.snowflake import next_id
 
 DEFAULT_SETTINGS: dict[str, Any] = {
     "deadline": "22:00", "min_step_seconds": 5,
@@ -502,6 +504,75 @@ async def complete_session(user: dict | None, visitor: str, body: dict) -> dict:
             try:
                 await review.check_bot_pattern(user["id"], user["username"], today, now)
             except Exception as exc:  # noqa: BLE001 — 风控辅助，失败不应影响用户打卡
+                print(f"打卡脚本检测失败: {type(exc).__name__}", flush=True)
+        return {"session": practice.view(row, now), "entry": _ranked(entry_view(entry, streak_days), ranks) if entry else None}
+
+
+async def rhythm_complete_session(user: dict | None, visitor: str, body: dict) -> dict:
+    """节奏模式一次性完成今日打卡（跳过经典 1/3 -> 2/3 -> 3/3 分步等待）。"""
+    from app.service import rhythm_config
+    avg_score = body.get("avg_score")
+    if isinstance(avg_score, bool) or not isinstance(avg_score, (int, float)) or not 0 <= avg_score <= 100:
+        raise APIError("平均分须为 0–100 的数字", 400)
+    duration_ms = body.get("duration_ms")
+    if type(duration_ms) is not int or duration_ms < 10_000 or duration_ms > 600_000:
+        raise APIError("节奏打卡时长不合法", 400)
+    identity = auth.practice_identity(user, visitor)
+    async with write_txn():
+        now = timeutil.now()
+        today = timeutil.day_key(now)
+        settings = await get_settings()
+        pass_score = rhythm_config.merged(settings.get("rhythm"))["pass_score"]
+        if avg_score < pass_score:
+            raise APIError(f"均分未达 {pass_score} 分，本次不算数", 400)
+        day_row = await fetch_one("SELECT opened_at FROM days WHERE day=$1", today)
+        eligible = 1 if (user and day_row and day_row["opened_at"] is not None) else 0
+        flow_id = secrets.token_hex(16)
+        token = secrets.token_urlsafe(18)
+        repetitions = 3
+        await execute(
+            """INSERT INTO sessions(day,user_id,token,step,updated_at,expires_at,min_seconds,flow_id,eligible,mode,repetitions,interval_seconds)
+               VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,'rhythm',$10,5)
+               ON CONFLICT(day,user_id) DO UPDATE SET
+               token=excluded.token,step=excluded.step,updated_at=excluded.updated_at,expires_at=excluded.expires_at,
+               flow_id=excluded.flow_id,eligible=excluded.eligible,mode='rhythm',repetitions=excluded.repetitions,interval_seconds=5""",
+            today, identity["id"], token, repetitions, now, now + practice.IDLE_SECONDS,
+            int(settings["min_step_seconds"]), flow_id, eligible, repetitions)
+        for group_no in range(1, repetitions + 1):
+            await execute(
+                """INSERT INTO practice_triggers(id,day,user_id,username,flow_id,group_no,min_seconds,created_at,mode,repetitions)
+                   VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'rhythm',$9) ON CONFLICT(flow_id,group_no) DO NOTHING""",
+                next_id(), today, identity["id"], identity["username"], flow_id, group_no,
+                int(settings["min_step_seconds"]), now, repetitions)
+        row = await fetch_one("SELECT * FROM sessions WHERE day=$1 AND user_id=$2", today, identity["id"])
+        entry = None
+        streak_days = None
+        ranks = {}
+        if user:
+            pending = await review.has_pending_review(today, user["id"])
+            if eligible and not pending:
+                rank = (await fetch_one("SELECT COUNT(*)+1 AS n FROM entries WHERE day=$1", today))["n"]
+                skipped = await catalog.no_payout_ids()
+                reward_rank = rank if user["id"] in skipped else (await fetch_one(
+                    "SELECT COUNT(*)+1 AS n FROM entries WHERE day=$1 AND user_id <> ALL($2::text[])",
+                    today, list(skipped)))["n"]
+                base_amount = next((tier["amount"] for tier in settings["reward_tiers"]
+                                    if reward_rank <= tier["through"]), 0)
+                streak_days = await _workday_streak(user["id"], today)
+                amount = _apply_streak_bonus(base_amount, _streak_bonus_percent(streak_days))
+                await execute("""INSERT INTO entries(day,user_id,username,rank,amount,completed_at,reward_status,flow_id)
+                    VALUES ($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT(day,user_id) DO UPDATE SET
+                    flow_id=excluded.flow_id,completed_at=excluded.completed_at
+                    WHERE entries.reward_status='unclaimed' AND entries.flow_id IS NULL""",
+                              today, user["id"], user["username"], rank, amount, now,
+                              "unclaimed" if amount > 0 else "none", flow_id)
+            entry = await _entry(today, user["id"])
+            ranks = await _effective_ranks(today)
+            if entry and streak_days is None:
+                streak_days = await _workday_streak(user["id"], today)
+            try:
+                await review.check_bot_pattern(user["id"], user["username"], today, now)
+            except Exception as exc:  # noqa: BLE001
                 print(f"打卡脚本检测失败: {type(exc).__name__}", flush=True)
         return {"session": practice.view(row, now), "entry": _ranked(entry_view(entry, streak_days), ranks) if entry else None}
 

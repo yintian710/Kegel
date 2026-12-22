@@ -388,3 +388,23 @@ async def test_oauth_sanitize_next_path():
     assert sanitize_next_path("/bet?evil=1&sub=challenge") == "/bet?sub=challenge"
     assert sanitize_next_path("https://evil.example/steal") == "/"
     assert sanitize_next_path("/unknown?sub=x") == "/"
+
+
+async def test_rhythm_complete_one_shot(client):
+    # 开放今日打卡
+    assert (await client.request("/api/admin/open", {}, admin=True))[0] == 200
+    # 均分未达标：400，不写 entries
+    assert (await client.request("/api/session/rhythm-complete",
+                                 {"avg_score": 79.5, "passed_notes": 2, "total_notes": 4, "duration_ms": 16000}, user=7))[0] == 400
+    assert await fetch_one("SELECT * FROM entries WHERE user_id='7'") is None
+    # 时长过短：400
+    assert (await client.request("/api/session/rhythm-complete",
+                                 {"avg_score": 90, "passed_notes": 4, "total_notes": 4, "duration_ms": 3000}, user=7))[0] == 400
+    # 均分达标：一次性完成，直接写 entries 和 3 条 rhythm triggers
+    code, res = await client.request("/api/session/rhythm-complete",
+                                     {"avg_score": 88.5, "passed_notes": 4, "total_notes": 4, "duration_ms": 16000}, user=7)
+    assert code == 200, res
+    assert res["entry"] is not None and res["entry"]["reward_status"] == "unclaimed"
+    assert res["session"]["step"] == 3
+    triggers = await fetch("SELECT group_no, mode FROM practice_triggers WHERE user_id='7' ORDER BY group_no")
+    assert [(r["group_no"], r["mode"]) for r in triggers] == [(1, "rhythm"), (2, "rhythm"), (3, "rhythm")]
