@@ -1929,7 +1929,7 @@ html.practice-page-root body {
   .site-brand {
     font-size: 18px;
   }
-  .site-nav {
+  .site-header .site-nav {
     width: 100%;
     overflow-x: auto;
     white-space: nowrap;
@@ -2021,8 +2021,17 @@ html.practice-page-root body {
 }
 @media (max-width: 768px) {
   .practice-preferences {
-    right: 14px;
+    right: 12px;
     bottom: 14px;
+  }
+  .practice-preferences > summary {
+    padding: 10px;
+    width: 42px;
+    height: 42px;
+    justify-content: center;
+  }
+  .practice-preferences .pref-btn-label {
+    display: none;
   }
 }
 

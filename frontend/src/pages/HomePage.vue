@@ -1220,7 +1220,7 @@ onBeforeUnmount(() => {
   font-size: 13px;
   font-weight: 500;
   color: var(--text-muted);
-  max-width: 170px;
+  max-width: 200px;
   line-height: 1.4;
 }
 
@@ -1369,6 +1369,7 @@ onBeforeUnmount(() => {
 }
 
 .bento-card {
+  min-width: 0;
   background: var(--bg-card);
   border: 1px solid var(--border);
   border-radius: var(--radius);
@@ -1786,7 +1787,8 @@ onBeforeUnmount(() => {
 
 @media (max-width: 860px) {
   .home-bento-grid {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 16px;
   }
 }
 </style>

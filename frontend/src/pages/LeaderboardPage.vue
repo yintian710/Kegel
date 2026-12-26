@@ -339,6 +339,7 @@ onMounted(() => {
           只统计工作日；奖金为该周期内已领取的挑战奖励
           <template v-if="rhythmBoard && !rhythmBoard.ranked"> · <b>休息日不参与排名</b></template>
         </p>
+        <p v-if="activeTab === 'titles' || activeTab === 'rhythm'" class="lb-scroll-hint">← 左右滑动查看完整列 →</p>
         <ScrollTable :min-rows="6" :max-rows="10" :row-height="60">
           <!-- 节奏挑战榜 -->
           <table v-if="activeTab === 'rhythm'" class="lb-table lb-rhythm-table">
@@ -794,13 +795,15 @@ onMounted(() => {
 /* 双栏 Grid */
 .lb-content-grid {
   display: grid;
-  grid-template-columns: 1fr 340px;
+  grid-template-columns: minmax(0, 1fr) 340px;
   gap: 24px;
   align-items: start;
 }
 
 /* 左侧表格卡片 */
 .lb-table-card {
+  min-width: 0;
+  overflow: hidden;
   background: var(--bg-card);
   border: 1px solid var(--border);
   border-radius: var(--radius);
@@ -1002,12 +1005,66 @@ onMounted(() => {
   font-size: 13px;
 }
 
+.lb-scroll-hint {
+  display: none;
+  margin: 0 0 8px;
+  font-size: 11px;
+  color: var(--text-dim);
+  text-align: right;
+}
+
 @media (max-width: 900px) {
   .lb-content-grid {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 16px;
   }
   .my-rank-sidebar-card {
     position: static;
+  }
+}
+
+@media (max-width: 768px) {
+  .leaderboard-page-wrap {
+    padding: 16px 12px 92px;
+    gap: 16px;
+  }
+  .leaderboard-header {
+    padding: 14px 16px;
+    gap: 12px;
+  }
+  .lb-title {
+    font-size: 18px;
+  }
+  .lb-tabs-row {
+    width: 100%;
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: none;
+    padding-bottom: 2px;
+  }
+  .lb-tabs-row::-webkit-scrollbar {
+    display: none;
+  }
+  .lb-tab-pill {
+    flex-shrink: 0;
+    padding: 6px 14px;
+    font-size: 12.5px;
+    white-space: nowrap;
+  }
+  .lb-table-card {
+    padding: 14px 12px;
+  }
+  .lb-table th,
+  .lb-table td {
+    padding: 10px 8px;
+    font-size: 12.5px;
+  }
+  .lb-scroll-hint {
+    display: block;
+  }
+  .my-rank-sidebar-card {
+    padding: 18px 16px;
   }
 }
 

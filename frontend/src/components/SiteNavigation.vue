@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, onBeforeUnmount, ref } from 'vue'
+import { computed, onMounted, onBeforeUnmount, ref, watch } from 'vue'
 import { API_BASE, loginUrl, logoutUrl } from '../api'
 import { applyTheme, ft, preferenceQuery, preferences, triggerHaptic, updatePreferences } from '../composables/usePreferences'
 import { useIdentity } from '../composables/useIdentity'
@@ -9,6 +9,7 @@ const router = useRouter()
 const { user, wallet, streakDays, equippedTitle, oauthReady, loaded, loading, refresh } = useIdentity()
 const loadFailed = ref(false)
 const userMenuOpen = ref(false)
+const drawerOpen = ref(false)
 const menuRef = ref<HTMLElement | null>(null)
 
 // 佩戴称号徽章的各等级配色（底色按等级）
@@ -95,14 +96,41 @@ function cycleTheme(): void {
 
 function openSettings(): void {
   userMenuOpen.value = false
+  drawerOpen.value = false
   const el = document.getElementById('practicePreferences') as HTMLDetailsElement | null
   if (el) {
     el.open = !el.open
   }
 }
 
+function toggleDrawer(): void {
+  drawerOpen.value = !drawerOpen.value
+  if (drawerOpen.value) {
+    userMenuOpen.value = false
+  }
+}
+
+function closeDrawer(): void {
+  drawerOpen.value = false
+}
+
+function onKeydown(e: KeyboardEvent): void {
+  if (e.key === 'Escape' && drawerOpen.value) {
+    closeDrawer()
+  }
+}
+
+watch(
+  () => route.fullPath,
+  () => {
+    drawerOpen.value = false
+    userMenuOpen.value = false
+  },
+)
+
 onMounted(async () => {
   document.addEventListener('click', closeUserMenu)
+  document.addEventListener('keydown', onKeydown)
   try {
     await refresh()
   } catch {
@@ -112,14 +140,33 @@ onMounted(async () => {
 
 onBeforeUnmount(() => {
   document.removeEventListener('click', closeUserMenu)
+  document.removeEventListener('keydown', onKeydown)
 })
 </script>
 
 <template>
   <header class="site-header-container" data-site-navigation>
     <div class="site-header-inner">
-      <!-- 品牌 Logo -->
-      <RouterLink class="site-brand" :to="{ path: '/', query: carriedQuery }" data-interactive>
+      <div class="header-left-group">
+        <!-- 移动端侧边栏菜单按钮 -->
+        <button
+          class="icon-btn mobile-menu-btn"
+          type="button"
+          :aria-expanded="drawerOpen"
+          aria-controls="mobileNavDrawer"
+          aria-label="打开导航菜单"
+          data-interactive
+          @click="toggleDrawer"
+        >
+          <svg viewBox="0 0 24 24" width="20" height="20" stroke="currentColor" stroke-width="2" fill="none" stroke-linecap="round">
+            <line x1="4" y1="6" x2="20" y2="6" />
+            <line x1="4" y1="12" x2="20" y2="12" />
+            <line x1="4" y1="18" x2="20" y2="18" />
+          </svg>
+        </button>
+
+        <!-- 品牌 Logo -->
+        <RouterLink class="site-brand" :to="{ path: '/', query: carriedQuery }" data-interactive>
         <div class="brand-icon-box">
           <svg class="lotus-svg" viewBox="0 0 32 32" fill="none" xmlns="http://www.w3.org/2000/svg">
             <path d="M16 4C16 4 11 12 11 18C11 21.3137 13.2386 24 16 24C18.7614 24 21 21.3137 21 18C21 12 16 4 16 4Z" fill="url(#lotus-grad)" />
@@ -145,9 +192,10 @@ onBeforeUnmount(() => {
         <span class="brand-title">{{ ft('提肛打卡') }}</span>
         <span class="brand-badge">Daily</span>
       </RouterLink>
+      </div>
 
-      <!-- 中间主导航 (带图标) -->
-      <nav class="site-nav" aria-label="主导航" data-interactive>
+      <!-- 中间主导航 (桌面端显示) -->
+      <nav class="site-nav desktop-nav" aria-label="主导航" data-interactive>
         <RouterLink
           v-for="page in pages"
           :key="page.path"
@@ -274,6 +322,128 @@ onBeforeUnmount(() => {
       </div>
     </div>
   </header>
+
+  <!-- 移动端侧边栏抽屉导航 -->
+  <Teleport to="body">
+    <transition name="drawer-backdrop">
+      <div
+        v-if="drawerOpen"
+        class="mobile-drawer-backdrop"
+        aria-hidden="true"
+        @click="closeDrawer"
+      />
+    </transition>
+    <transition name="drawer-slide">
+      <aside
+        v-if="drawerOpen"
+        id="mobileNavDrawer"
+        class="mobile-nav-drawer"
+        role="dialog"
+        aria-modal="true"
+        aria-label="导航菜单"
+        data-interactive
+      >
+        <div class="drawer-header">
+          <RouterLink class="site-brand" :to="{ path: '/', query: carriedQuery }" @click="closeDrawer">
+            <div class="brand-icon-box">
+              <svg class="lotus-svg" viewBox="0 0 32 32" fill="none" xmlns="http://www.w3.org/2000/svg">
+                <path d="M16 4C16 4 11 12 11 18C11 21.3137 13.2386 24 16 24C18.7614 24 21 21.3137 21 18C21 12 16 4 16 4Z" fill="url(#lotus-grad-drawer)" />
+                <path d="M9 13C9 13 4 18 5 23C5.5 25.5 8 26.5 11 25.5C13 24.8 14.5 23 15 21C13 20 10.5 17.5 9 13Z" fill="url(#lotus-grad-drawer-l)" opacity="0.85" />
+                <path d="M23 13C23 13 28 18 27 23C26.5 25.5 24 26.5 21 25.5C19 24.8 17.5 23 17 21C19 20 21.5 17.5 23 13Z" fill="url(#lotus-grad-drawer-r)" opacity="0.85" />
+                <path d="M7 23C11 27 21 27 25 23C23 27.5 9 27.5 7 23Z" fill="var(--primary)" opacity="0.9" />
+                <defs>
+                  <linearGradient id="lotus-grad-drawer" x1="16" y1="4" x2="16" y2="24" gradientUnits="userSpaceOnUse">
+                    <stop stop-color="#2dd4bf" />
+                    <stop offset="1" stop-color="#0d9488" />
+                  </linearGradient>
+                  <linearGradient id="lotus-grad-drawer-l" x1="5" y1="13" x2="15" y2="25" gradientUnits="userSpaceOnUse">
+                    <stop stop-color="#5eead4" />
+                    <stop offset="1" stop-color="#0f766e" />
+                  </linearGradient>
+                  <linearGradient id="lotus-grad-drawer-r" x1="27" y1="13" x2="17" y2="25" gradientUnits="userSpaceOnUse">
+                    <stop stop-color="#5eead4" />
+                    <stop offset="1" stop-color="#0f766e" />
+                  </linearGradient>
+                </defs>
+              </svg>
+            </div>
+            <span class="brand-title">{{ ft('提肛打卡') }}</span>
+          </RouterLink>
+          <button class="drawer-close-btn" type="button" aria-label="关闭导航菜单" @click="closeDrawer">✕</button>
+        </div>
+
+        <div v-if="user" class="drawer-user-card">
+          <div class="drawer-user-row">
+            <div class="dropdown-avatar">{{ user.username.slice(0, 1).toUpperCase() }}</div>
+            <div class="dropdown-user-info">
+              <div class="dropdown-name">{{ user.name || user.username }}</div>
+              <div class="dropdown-username">@{{ user.username }}</div>
+            </div>
+          </div>
+          <RouterLink
+            v-if="equippedTitle"
+            class="drawer-title-pill"
+            :to="{ path: '/titles', query: { ...carriedQuery, tab: 'owned' } }"
+            :style="equippedStyle ? { color: equippedStyle.color, background: equippedStyle.bg, borderColor: equippedStyle.border } : undefined"
+            @click="closeDrawer"
+          >
+            <span>{{ equippedIcon }}</span>
+            <span>{{ equippedTitle.name }}</span>
+          </RouterLink>
+          <div class="drawer-stats-row">
+            <RouterLink class="drawer-stat-chip streak-pill" to="/profile" @click="closeDrawer">
+              <span>🔥</span>
+              <strong>{{ streakDays }}</strong> 天
+            </RouterLink>
+            <RouterLink class="drawer-stat-chip points-pill" to="/shop" @click="closeDrawer">
+              <span>🪙</span>
+              <strong>{{ (wallet?.balance ?? 0).toLocaleString() }}</strong> 分
+            </RouterLink>
+          </div>
+        </div>
+
+        <nav class="drawer-nav" aria-label="移动端主导航">
+          <RouterLink
+            v-for="page in pages"
+            :key="page.path"
+            class="drawer-nav-link"
+            :class="{ active: route.path === page.path }"
+            :aria-current="route.path === page.path ? 'page' : undefined"
+            :to="{ path: page.path, query: carriedQuery }"
+            @click="closeDrawer"
+          >
+            <span class="drawer-nav-icon">{{ page.icon }}</span>
+            <span class="drawer-nav-label">{{ ft(page.label) }}</span>
+            <span v-if="route.path === page.path" class="drawer-nav-dot" aria-hidden="true" />
+          </RouterLink>
+        </nav>
+
+        <div class="drawer-footer">
+          <button class="drawer-foot-item" type="button" @click="openSettings">
+            <span>⚙️</span> 偏好设置
+          </button>
+          <RouterLink v-if="user" class="drawer-foot-item" to="/profile" @click="closeDrawer">
+            <span>👤</span> 个人中心
+          </RouterLink>
+          <RouterLink v-if="user" class="drawer-foot-item" to="/admin" @click="closeDrawer">
+            <span>🛡️</span> 管理后台
+          </RouterLink>
+          <button v-if="user" class="drawer-foot-item text-danger" type="button" @click="handleLogout">
+            <span>🚪</span> 退出登录
+          </button>
+          <button
+            v-else
+            class="login-pill-btn drawer-login-btn"
+            type="button"
+            :disabled="!loaded || loading || !oauthReady"
+            @click="handleAccount"
+          >
+            {{ !loaded || loading ? '正在加载…' : oauthReady ? 'LINUX DO 登录' : '登录未配置' }}
+          </button>
+        </div>
+      </aside>
+    </transition>
+  </Teleport>
 </template>
 
 <style scoped>
@@ -302,6 +472,19 @@ onBeforeUnmount(() => {
   align-items: center;
   justify-content: space-between;
   gap: 16px;
+}
+
+.header-left-group {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  flex-shrink: 0;
+}
+
+.mobile-menu-btn {
+  display: none;
+  flex-shrink: 0;
 }
 
 .site-brand {
@@ -614,14 +797,264 @@ onBeforeUnmount(() => {
 }
 
 @media (max-width: 900px) {
-  .nav-label {
-    display: none;
+  .site-header-inner {
+    padding: 0 12px;
+    gap: 8px;
   }
-  .streak-pill, .points-pill {
+  .mobile-menu-btn {
+    display: inline-flex;
+    width: 34px;
+    height: 34px;
+  }
+  .desktop-nav {
+    display: none !important;
+  }
+  .header-actions .streak-pill,
+  .header-actions .points-pill {
     display: none;
   }
   .equipped-title-pill {
     display: none;
   }
+  .header-actions {
+    gap: 6px;
+  }
+  .icon-btn {
+    width: 34px;
+    height: 34px;
+  }
+  .user-name {
+    max-width: 82px;
+  }
+  .brand-title {
+    font-size: 16px;
+  }
+}
+
+@media (max-width: 480px) {
+  .brand-badge {
+    display: none;
+  }
+  .user-name {
+    display: none;
+  }
+  .user-avatar-btn {
+    padding: 3px 6px 3px 3px;
+    gap: 4px;
+  }
+  .login-pill-btn {
+    padding: 6px 12px;
+    font-size: 12px;
+  }
+}
+
+/* 移动端侧边栏抽屉 */
+.mobile-drawer-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 10050;
+  background: rgba(15, 23, 42, 0.45);
+  backdrop-filter: blur(4px);
+  -webkit-backdrop-filter: blur(4px);
+}
+
+.mobile-nav-drawer {
+  position: fixed;
+  top: 0;
+  left: 0;
+  bottom: 0;
+  width: min(296px, 84vw);
+  z-index: 10060;
+  background: var(--bg-card);
+  border-right: 1px solid var(--border);
+  box-shadow: 12px 0 36px rgba(15, 23, 42, 0.16);
+  display: flex;
+  flex-direction: column;
+  padding: 14px 14px 20px;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+}
+
+.drawer-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 4px 4px 14px;
+  border-bottom: 1px solid var(--border-light);
+}
+
+.drawer-close-btn {
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  background: var(--bg-subtle);
+  color: var(--text-muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 14px;
+  border: none;
+  cursor: pointer;
+}
+
+.drawer-close-btn:hover {
+  color: var(--text-main);
+  background: var(--border);
+}
+
+.drawer-user-card {
+  margin-top: 14px;
+  padding: 12px;
+  border-radius: var(--radius);
+  background: var(--bg-subtle);
+  border: 1px solid var(--border-light);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.drawer-user-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.drawer-title-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  align-self: flex-start;
+  padding: 3px 10px;
+  border-radius: var(--radius-pill);
+  font-size: 12px;
+  font-weight: 600;
+  border: 1px solid transparent;
+  text-decoration: none;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.drawer-stats-row {
+  display: flex;
+  gap: 8px;
+}
+
+.drawer-stat-chip {
+  flex: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  padding: 6px 8px;
+  border-radius: var(--radius-sm);
+  font-size: 12px;
+  font-weight: 600;
+  text-decoration: none;
+}
+
+.drawer-nav {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: 14px;
+  flex: 1;
+}
+
+.drawer-nav-link {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 14px;
+  border-radius: var(--radius-sm);
+  font-size: 15px;
+  font-weight: 500;
+  color: var(--text-muted);
+  text-decoration: none;
+  transition: background-color 0.15s ease, color 0.15s ease;
+}
+
+.drawer-nav-link:hover {
+  background: var(--bg-subtle);
+  color: var(--text-main);
+}
+
+.drawer-nav-link.active {
+  background: var(--primary-light);
+  color: var(--primary);
+  font-weight: 700;
+}
+
+.drawer-nav-icon {
+  font-size: 17px;
+  width: 22px;
+  text-align: center;
+}
+
+.drawer-nav-label {
+  flex: 1;
+}
+
+.drawer-nav-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--primary);
+}
+
+.drawer-footer {
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border-light);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.drawer-foot-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 10px 14px;
+  border-radius: var(--radius-sm);
+  font-size: 14px;
+  color: var(--text-main);
+  text-decoration: none;
+  background: none;
+  border: none;
+  cursor: pointer;
+  text-align: left;
+}
+
+.drawer-foot-item:hover {
+  background: var(--bg-subtle);
+  color: var(--primary);
+}
+
+.drawer-foot-item.text-danger:hover {
+  background: rgba(239, 68, 68, 0.1);
+  color: #ef4444;
+}
+
+.drawer-login-btn {
+  width: 100%;
+  padding: 10px 16px;
+  margin-top: 4px;
+}
+
+.drawer-backdrop-enter-active, .drawer-backdrop-leave-active {
+  transition: opacity 0.2s ease;
+}
+.drawer-backdrop-enter-from, .drawer-backdrop-leave-to {
+  opacity: 0;
+}
+
+.drawer-slide-enter-active, .drawer-slide-leave-active {
+  transition: transform 0.24s cubic-bezier(0.16, 1, 0.3, 1);
+}
+.drawer-slide-enter-from, .drawer-slide-leave-to {
+  transform: translateX(-100%);
 }
 </style>

@@ -25,7 +25,9 @@ const style = computed(() => ({
 <style scoped>
 .scroll-table {
   overflow: auto;
+  -webkit-overflow-scrolling: touch;
   overscroll-behavior: contain;
+  max-width: 100%;
   min-height: var(--st-min);
   max-height: var(--st-max);
   scrollbar-width: thin;
